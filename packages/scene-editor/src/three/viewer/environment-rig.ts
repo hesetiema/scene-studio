@@ -5,7 +5,13 @@ import type {
   ViewState,
 } from "../../core/document/schema";
 import type { EnvironmentPreset } from "../../runtime/runtime-contract";
-import { NEUTRAL_KEY_OFFSET } from "./neutral-environment";
+
+/**
+ * Where the neutral studio's key light sits, in probe space — kept here rather
+ * than imported from `./neutral-environment` so `createNeutralEnvironment`
+ * stays a true lazy dynamic chunk.
+ */
+const NEUTRAL_KEY_OFFSET = [-14, 10, 8] as const;
 
 /**
  * Key-light direction per built-in preset (scene → light, unit length).

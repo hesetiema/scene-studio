@@ -49,6 +49,14 @@ describe("createSelectionHighlightPlugin", () => {
 
     // Deselect removes and disposes the BoxHelper.
     const disposeSpy = vi.spyOn(helpers[0]!, "dispose");
+    const updateSpy = vi.spyOn(helpers[0]!, "update");
+    fake.events.emit("transform-commit", {
+      id: "box-1",
+      from: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      to: { position: [2, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+    });
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
     fake.events.emit("selection-change", { ids: [] });
     expect(scene.children.filter((c) => c instanceof THREE.BoxHelper)).toHaveLength(0);
     expect(disposeSpy).toHaveBeenCalledTimes(1);

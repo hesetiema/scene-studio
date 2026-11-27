@@ -57,11 +57,21 @@ export function createSelectionHighlightPlugin(
         }
       };
 
-      const off = context.on("selection-change", (payload) => {
+      const offSelection = context.on("selection-change", (payload) => {
         highlight(payload.ids);
       });
+      const offTransform = context.on("transform-commit", (payload) => {
+        helpers.get(payload.id)?.update();
+      });
+      const offBatchTransform = context.on("batch-transform-commit", (payload) => {
+        for (const item of payload.transforms) {
+          helpers.get(item.id)?.update();
+        }
+      });
       context.addDisposer(() => {
-        off();
+        offSelection();
+        offTransform();
+        offBatchTransform();
         clear();
       });
     },

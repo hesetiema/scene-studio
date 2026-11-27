@@ -212,6 +212,7 @@ export class ThreeRuntime implements RuntimeContract {
   } | null = null;
   /** Authoring chrome on/off (gizmo). Viewers run with `false`. */
   #interactive: boolean;
+  #disposed = false;
   /** Kept so the gizmo can be re-mounted after `setInteractive(true)`. */
   readonly #gizmoFactory: ThreeRuntimeOptions["transformControlsFactory"];
   /** Content radius cache for clip planes; invalidated on graph edits. */
@@ -580,7 +581,11 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   flushDisposers(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
     this.#detachMultiPivot();
+    this.#selectedIds = [];
+    this.#document = null;
     this.#frameCallbacks.clear();
     this.#frameLoop.dispose();
     this.#animation.dispose();
@@ -594,6 +599,7 @@ export class ThreeRuntime implements RuntimeContract {
     this.#objects.dispose();
     if (this.#ownsResources) this.#resources.dispose();
     this.#picker.dispose();
+    this.#lighting.dispose();
     this.#environment.dispose();
     this.#renderLoop?.dispose();
     this.#renderLoop = null;
