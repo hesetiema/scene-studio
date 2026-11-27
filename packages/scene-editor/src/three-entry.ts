@@ -3,6 +3,8 @@ export {
   ThreeRuntime,
   type ThreeRuntimeOptions,
   type TransformMode,
+  type TransformSpace,
+  type TransformSnap,
   type OrbitControlsLike,
   type AnimationClipInfo,
   type AnimationBlendInfo,

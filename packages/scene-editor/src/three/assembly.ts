@@ -66,6 +66,12 @@ export interface AssemblyHooks {
   documentObjects: () => readonly SceneObjectDTO[];
   selectedObject: () => THREE.Object3D | null;
   selectedId: () => string | undefined;
+  onGizmoDragStart?: () => void;
+  onGizmoDragChange?: () => void;
+  onGizmoCommit?: (payload: {
+    from: { position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] };
+    to: { position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] };
+  }) => void;
   /**
    * Report that a requested capability fell back to a cheaper path. Buffered by
    * the runtime while it is still constructing, so a host that subscribes right
@@ -340,7 +346,13 @@ export function createRigSet(context: AssemblyContext): RigSet {
     domElement: dom,
     initialMode: options.transformMode ?? "translate",
     getSelectedObject: () => hooks.selectedObject(),
+    ...(hooks.onGizmoDragStart ? { onDragStart: hooks.onGizmoDragStart } : {}),
+    ...(hooks.onGizmoDragChange ? { onDragChange: hooks.onGizmoDragChange } : {}),
     onCommit: ({ from, to }) => {
+      if (hooks.onGizmoCommit) {
+        hooks.onGizmoCommit({ from, to });
+        return;
+      }
       const id = hooks.selectedId();
       if (!id) return;
       events.emit("transform-commit", { id, from, to });

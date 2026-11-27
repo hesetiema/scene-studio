@@ -199,6 +199,10 @@ export type RuntimeEventMap = {  "selection-change": { ids: string[] };
     from: Transform;
     to: Transform;
   };
+  /** One completed multi-select TransformControls drag — one batch command. */
+  "batch-transform-commit": {
+    transforms: readonly { id: string; from: Transform; to: Transform }[];
+  };
   /** Interaction-driven viewport change (never emitted by applyViewState, D22). */
   "view-change": { view: ViewState };
   /**

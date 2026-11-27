@@ -36,7 +36,13 @@ import { createInstancingRig, type InstancingRig } from "./viewer/instancing-rig
 import type { SharedResourcePool, SharedResourceStats } from "./viewer/shared-resources";
 import { measureFraming } from "./viewer/framing";
 import type { ContactShadowRig } from "./viewer/contact-shadow";
-import type { GizmoControls, GizmoRig, TransformMode } from "./viewer/gizmo-rig";
+import type {
+  GizmoControls,
+  GizmoRig,
+  TransformMode,
+  TransformSnap,
+  TransformSpace,
+} from "./viewer/gizmo-rig";
 import type { AnimationClipInfo, AnimationRig } from "./viewer/animation-rig";
 import type { RenderLoop } from "./viewer/render-loop";
 import { createFrameLoop, type FrameLoop } from "./viewer/frame-loop";
@@ -47,7 +53,7 @@ import type { ExplodeRig } from "./viewer/explode-rig";
 import { exportDocumentBlob } from "./document-export";
 
 export type { OrbitControlsLike } from "./viewer/camera-rig";
-export type { TransformMode } from "./viewer/gizmo-rig";
+export type { TransformMode, TransformSpace, TransformSnap } from "./viewer/gizmo-rig";
 export type { AnimationClipInfo, AnimationBlendInfo } from "./viewer/animation-rig";
 export type { AnimationBlendLayer } from "../runtime/runtime-contract";
 export type { DisplayModeId } from "../runtime/runtime-contract";
@@ -192,6 +198,18 @@ export class ThreeRuntime implements RuntimeContract {
   /** Last camera sample, so static re-renders do not fake a camera move. */
   #lastCameraSample: CameraView | null = null;
   #transformMode: TransformMode;
+  #transformSpace: TransformSpace = "world";
+  #multiPivot: THREE.Group | null = null;
+  #multiDrag: {
+    pivotInitialInverse: THREE.Matrix4;
+    entries: Array<{
+      id: string;
+      object: THREE.Object3D;
+      from: Transform;
+      initialWorldMatrix: THREE.Matrix4;
+      parentInverseWorldMatrix: THREE.Matrix4;
+    }>;
+  } | null = null;
   /** Authoring chrome on/off (gizmo). Viewers run with `false`. */
   #interactive: boolean;
   /** Kept so the gizmo can be re-mounted after `setInteractive(true)`. */
@@ -275,6 +293,9 @@ export class ThreeRuntime implements RuntimeContract {
         documentObjects: () => this.#document?.objects ?? [],
         selectedObject: () => this.#selectedObject(),
         selectedId: () => this.#selectedIds[0],
+        onGizmoDragStart: () => this.#onGizmoDragStart(),
+        onGizmoDragChange: () => this.#onGizmoDragChange(),
+        onGizmoCommit: (payload) => this.#onGizmoCommit(payload),
         emitCapabilityDegraded: (payload) => this.#reportDegradation(payload),
       },
     });
@@ -559,6 +580,7 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   flushDisposers(): void {
+    this.#detachMultiPivot();
     this.#frameCallbacks.clear();
     this.#frameLoop.dispose();
     this.#animation.dispose();
@@ -979,6 +1001,10 @@ export class ThreeRuntime implements RuntimeContract {
     return this.#transformMode;
   }
 
+  get transformSpace(): TransformSpace {
+    return this.#transformSpace;
+  }
+
   /** Whether authoring chrome (the gizmo) is mounted. */
   get interactive(): boolean {
     return this.#interactive;
@@ -1052,6 +1078,19 @@ export class ThreeRuntime implements RuntimeContract {
   setTransformMode(mode: TransformMode): void {
     this.#transformMode = mode;
     this.#gizmo.setMode(mode);
+    this.#render();
+  }
+
+  /** Switch gizmo coordinate space (`"world"` or `"local"`). */
+  setTransformSpace(space: TransformSpace): void {
+    this.#transformSpace = space;
+    this.#gizmo.setSpace(space);
+    this.#render();
+  }
+
+  /** Set gizmo snap increments (`null` disables snapping for that axis). */
+  setTransformSnap(snap: TransformSnap): void {
+    this.#gizmo.setSnap(snap);
     this.#render();
   }
 
@@ -1312,8 +1351,131 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   #selectedObject(): THREE.Object3D | null {
+    if (this.#selectedIds.length === 0) {
+      this.#detachMultiPivot();
+      return null;
+    }
+    if (this.#selectedIds.length === 1) {
+      this.#detachMultiPivot();
+      const id = this.#selectedIds[0];
+      return id ? (this.#objects.get(id) ?? null) : null;
+    }
+    // Multi-select: attach gizmo to a shared centroid pivot.
+    const worldPos = new THREE.Vector3();
+    const centroid = new THREE.Vector3();
+    let count = 0;
+    for (const id of this.#selectedIds) {
+      const obj = this.#objects.get(id);
+      if (!obj) continue;
+      obj.updateWorldMatrix(true, false);
+      worldPos.setFromMatrixPosition(obj.matrixWorld);
+      centroid.add(worldPos);
+      count++;
+    }
+    if (count === 0) {
+      this.#detachMultiPivot();
+      return null;
+    }
+    centroid.divideScalar(count);
+    const pivot = (this.#multiPivot ??= new THREE.Group());
+    pivot.name = "__multi-select-pivot";
+    pivot.position.copy(centroid);
+    pivot.rotation.set(0, 0, 0);
+    pivot.scale.set(1, 1, 1);
+    pivot.updateMatrixWorld(true);
+    if (pivot.parent !== this.scene) this.scene.add(pivot);
+    return pivot;
+  }
+
+  #detachMultiPivot(): void {
+    this.#multiDrag = null;
+    if (this.#multiPivot && this.#multiPivot.parent) {
+      this.#multiPivot.parent.remove(this.#multiPivot);
+    }
+  }
+
+  #snapshotObjectTransform(obj: THREE.Object3D): Transform {
+    const clean = (v: number): number => (Object.is(v, -0) ? 0 : v);
+    return {
+      position: [clean(obj.position.x), clean(obj.position.y), clean(obj.position.z)],
+      rotation: [clean(obj.rotation.x), clean(obj.rotation.y), clean(obj.rotation.z)],
+      scale: [clean(obj.scale.x), clean(obj.scale.y), clean(obj.scale.z)],
+    };
+  }
+
+  #onGizmoDragStart(): void {
+    if (this.#selectedIds.length <= 1 || !this.#multiPivot) {
+      this.#multiDrag = null;
+      return;
+    }
+    this.#multiPivot.updateMatrixWorld(true);
+    const pivotInitialInverse = this.#multiPivot.matrixWorld.clone().invert();
+    const entries: Array<{
+      id: string;
+      object: THREE.Object3D;
+      from: Transform;
+      initialWorldMatrix: THREE.Matrix4;
+      parentInverseWorldMatrix: THREE.Matrix4;
+    }> = [];
+    for (const id of this.#selectedIds) {
+      const obj = this.#objects.get(id);
+      if (!obj) continue;
+      obj.updateWorldMatrix(true, false);
+      const parentInverseWorldMatrix = obj.parent
+        ? obj.parent.matrixWorld.clone().invert()
+        : new THREE.Matrix4();
+      entries.push({
+        id,
+        object: obj,
+        from: this.#snapshotObjectTransform(obj),
+        initialWorldMatrix: obj.matrixWorld.clone(),
+        parentInverseWorldMatrix,
+      });
+    }
+    this.#multiDrag = { pivotInitialInverse, entries };
+  }
+
+  #onGizmoDragChange(): void {
+    if (!this.#multiDrag || !this.#multiPivot) return;
+    this.#multiPivot.updateMatrixWorld(true);
+    const delta = this.#multiPivot.matrixWorld
+      .clone()
+      .multiply(this.#multiDrag.pivotInitialInverse);
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const worldNew = new THREE.Matrix4();
+    const localNew = new THREE.Matrix4();
+
+    for (const entry of this.#multiDrag.entries) {
+      worldNew.multiplyMatrices(delta, entry.initialWorldMatrix);
+      localNew.multiplyMatrices(entry.parentInverseWorldMatrix, worldNew);
+      localNew.decompose(pos, quat, scl);
+      entry.object.position.copy(pos);
+      entry.object.rotation.setFromQuaternion(quat, entry.object.rotation.order);
+      entry.object.scale.copy(scl);
+      entry.object.updateMatrixWorld(true);
+    }
+    this.#render();
+  }
+
+  #onGizmoCommit(payload: { from: Transform; to: Transform }): void {
+    if (this.#multiDrag) {
+      this.#onGizmoDragChange();
+      const transforms = this.#multiDrag.entries.map((entry) => ({
+        id: entry.id,
+        from: entry.from,
+        to: this.#snapshotObjectTransform(entry.object),
+      }));
+      this.#multiDrag = null;
+      if (transforms.length > 0) {
+        this.events.emit("batch-transform-commit", { transforms });
+      }
+      return;
+    }
     const id = this.#selectedIds[0];
-    return id ? (this.#objects.get(id) ?? null) : null;
+    if (!id) return;
+    this.events.emit("transform-commit", { id, from: payload.from, to: payload.to });
   }
 
   #syncGizmo(): void {

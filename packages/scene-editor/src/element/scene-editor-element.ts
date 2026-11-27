@@ -1809,6 +1809,9 @@ export class SceneEditorElement extends HTMLElement {
     runtime.events.on("transform-commit", ({ id, from, to }) => {
       editor.applyTransform(id, from, to);
     });
+    runtime.events.on("batch-transform-commit", ({ transforms }) => {
+      editor.applyBatchTransform(transforms);
+    });
 
     // Keys are input too: the focus domain, the editor commands and the camera
     // fallbacks all live in `#onKeyDown`.

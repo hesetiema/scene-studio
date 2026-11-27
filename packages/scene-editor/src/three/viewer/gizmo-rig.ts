@@ -9,6 +9,16 @@ import {
 /** Gizmo mode exposed by the three runtime (translate is the default tool). */
 export type TransformMode = "translate" | "rotate" | "scale";
 
+/** Coordinate space used by TransformControls (`"world"` is the default). */
+export type TransformSpace = "world" | "local";
+
+/** Grid snap increments for TransformControls (`null` disables snapping for that axis). */
+export interface TransformSnap {
+  translation?: number | null;
+  rotation?: number | null;
+  scale?: number | null;
+}
+
 /** Minimal TransformControls surface, including the 0.18x helper split. */
 export type GizmoControls = TransformControlsLike & {
   update?: () => void;
@@ -21,7 +31,12 @@ export interface GizmoRigOptions {
   camera: THREE.Camera;
   domElement: HTMLElement;
   initialMode: TransformMode;
+  initialSpace?: TransformSpace;
   getSelectedObject: () => THREE.Object3D | null;
+  /** Optional hook fired on pointer down before a drag begins. */
+  onDragStart?: () => void;
+  /** Optional hook fired on every gizmo change during a drag. */
+  onDragChange?: () => void;
   /** One completed drag → one command (D15). */
   onCommit: (payload: { from: TransformSnapshot; to: TransformSnapshot }) => void;
   /** Injectable seam: defaults to three's TransformControls, lazily imported. */
@@ -33,10 +48,13 @@ export interface GizmoRig {
   readonly ready: Promise<void>;
   readonly controls: GizmoControls | null;
   readonly mode: TransformMode;
+  readonly space: TransformSpace;
   mount(controls: GizmoControls | null | undefined): void;
   /** Lazily import three's TransformControls. Never rejects. */
   mountDefault(): Promise<void>;
   setMode(mode: TransformMode): void;
+  setSpace(space: TransformSpace): void;
+  setSnap(snap: TransformSnap): void;
   /** Re-attach (or detach) the gizmo after a selection change. */
   syncSelection(object: THREE.Object3D | null): void;
   dispose(): void;
@@ -51,7 +69,16 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
   let controls: GizmoControls | null = null;
   let binding: TransformControlsBinding | null = null;
   let mode = options.initialMode;
+  let space: TransformSpace = options.initialSpace ?? "world";
+  let snap: TransformSnap = {};
   let resolved = false;
+
+  const applySnap = (target: GizmoControls | null, next: TransformSnap): void => {
+    if (!target) return;
+    if ("translation" in next) target.setTranslationSnap?.(next.translation ?? null);
+    if ("rotation" in next) target.setRotationSnap?.(next.rotation ?? null);
+    if ("scale" in next) target.setScaleSnap?.(next.scale ?? null);
+  };
 
   let resolveReady!: () => void;
   const ready = new Promise<void>((resolve) => {
@@ -80,6 +107,9 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
     get mode(): TransformMode {
       return mode;
     },
+    get space(): TransformSpace {
+      return space;
+    },
     mount(next: GizmoControls | null | undefined): void {
       if (!next) {
         settle();
@@ -88,6 +118,8 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
       try {
         controls = next;
         next.setMode?.(mode);
+        next.setSpace?.(space);
+        applySnap(next, snap);
         const helper = next.getHelper?.() ?? (next as unknown as THREE.Object3D);
         if ((helper as THREE.Object3D | undefined)?.isObject3D) {
           const object3d = helper as THREE.Object3D;
@@ -97,6 +129,8 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
           controls: next,
           getSelectedObject: options.getSelectedObject,
           onTransform: options.onCommit,
+          ...(options.onDragStart ? { onDragStart: options.onDragStart } : {}),
+          ...(options.onDragChange ? { onDragChange: options.onDragChange } : {}),
         });
       } catch {
         // A broken/incompatible addon must not take the runtime down.
@@ -124,6 +158,14 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
     setMode(next: TransformMode): void {
       mode = next;
       controls?.setMode?.(next);
+    },
+    setSpace(next: TransformSpace): void {
+      space = next;
+      controls?.setSpace?.(next);
+    },
+    setSnap(next: TransformSnap): void {
+      snap = { ...snap, ...next };
+      applySnap(controls, next);
     },
     syncSelection(object: THREE.Object3D | null): void {
       if (!binding) return;

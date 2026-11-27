@@ -145,6 +145,9 @@ export interface SceneEditor {
   clearSelection(): void;
 
   applyTransform(id: string, from: Transform, to: Transform): void;
+  applyBatchTransform(
+    transforms: readonly { id: string; from: Transform; to: Transform }[],
+  ): void;
 
   /**
    * Object commands. `add`/`remove` above are *selection* helpers — these edit
@@ -360,6 +363,13 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
   applyTransform(id: string, from: Transform, to: Transform): void {
     this.#assertLive();
     this.#controller.applyTransform(id, from, to);
+  }
+
+  applyBatchTransform(
+    transforms: readonly { id: string; from: Transform; to: Transform }[],
+  ): void {
+    this.#assertLive();
+    this.#controller.applyBatchTransform(transforms);
   }
 
   async addObject(dto: SceneObjectDTO): Promise<void> {

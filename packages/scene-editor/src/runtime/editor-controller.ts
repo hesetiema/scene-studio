@@ -1,5 +1,6 @@
 import { CommandHistory, type Command } from "../core/history/command-history";
 import { TransformCommand } from "../core/commands/transform-command";
+import { BatchTransformCommand } from "../core/commands/batch-transform-command";
 import { AddObjectCommand } from "../core/commands/add-object-command";
 import { CloneObjectCommand } from "../core/commands/clone-object-command";
 import { RemoveObjectCommand, type RemovedObject } from "../core/commands/remove-object-command";
@@ -275,6 +276,27 @@ export class EditorController {
         this.runtime.applyTransform(objectId, t);
         this.#patchTransform(objectId, t);
       }),
+    );
+  }
+
+  /** Multi-object transform edit: one atomic undoable command across all targets. */
+  applyBatchTransform(
+    transforms: readonly { id: string; from: Transform; to: Transform }[],
+  ): void {
+    if (transforms.length === 0) return;
+    if (transforms.length === 1) {
+      const single = transforms[0]!;
+      this.applyTransform(single.id, single.from, single.to);
+      return;
+    }
+    this.executeCommand(
+      new BatchTransformCommand(
+        transforms.map((t) => ({ objectId: t.id, from: t.from, to: t.to })),
+        (objectId, t) => {
+          this.runtime.applyTransform(objectId, t);
+          this.#patchTransform(objectId, t);
+        },
+      ),
     );
   }
 
