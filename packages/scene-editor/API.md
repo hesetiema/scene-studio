@@ -339,6 +339,7 @@ Glue between an element and a runtime: owns history, selection, document snapsho
 | `loadDocument` | `(input: unknown) => Promise<void>` | Parse + hand to runtime; clears history & selection. Serialized — call order decides the final document |
 | `getDocument` | `() => SceneDocument` | Deep clone snapshot; throws `lifecycle` if nothing loaded |
 | `applyTransform` | `(id, from, to) => void` | One undoable command updating runtime + stored doc |
+| `applyBatchTransform` | `(transforms) => void` | One atomic `BatchTransformCommand` across multiple objects (single-item delegates to `applyTransform`) |
 | `addObject` / `removeObject` / `reparent` / `setMaterial` / `cloneObject` | as named | Object-graph commands. `addObject` and `cloneObject` are async (asset mount) and validate through `SceneObjectSchema` + `validateHierarchy`; `cloneObject` copies the subtree, remaps ids and returns the new root id; the rest are synchronous and go through the same hierarchy rules |
 | `applyRemote` | `(input, { baseRevision }) => Promise<void>` | Fast-forward only if clean and `revision === baseRevision + 1`; otherwise throws structured `conflict` (never auto-merges) |
 | `executeCommand` / `undo` / `redo` / `markClean` / `markSaved` | as named | `markSaved(serverRevision)` adopts server revision and clears dirty |
@@ -676,7 +677,7 @@ interface ThreeRuntimeOptions {
 }
 ```
 
-Public members: `scene`, `camera`, `renderer`, `events`, `controlsReady`, `resize(w?, h?)`, `interactive` (getter), `setInteractive(on)`, `instancing` (via `setInstancing(on)`), `resourceStats` (getter), `transformMode` (getter), `setTransformMode(mode)`, `onFrame(callback)`, `registerObjectFactory(name, factory)`, `rendererBackend` (getter). Scene/camera/lights/grid are engine state — never persisted.
+Public members: `scene`, `camera`, `renderer`, `events`, `controlsReady`, `resize(w?, h?)`, `interactive` (getter), `setInteractive(on)`, `instancing` (via `setInstancing(on)`), `resourceStats` (getter), `transformMode` (getter), `setTransformMode(mode)`, `transformSpace` (getter), `setTransformSpace(space)`, `setTransformSnap(snap)`, `onFrame(callback)`, `registerObjectFactory(name, factory)`, `rendererBackend` (getter). Scene/camera/lights/grid are engine state — never persisted.
 
 Export surface: `exportScene({ binary? })` writes the **live** roots (`ArrayBuffer` / `.gltf` JSON string); `exportDocument(doc, { format? })` writes a document's stored transforms as a `Blob` (`glb` default, `gltf`, `obj`). The second one exists because preview state lives on the same objects — an exploded view or a display-mode material would otherwise end up in the file. Both import their exporter on demand, and neither carries animation clips (clips belong to the asset, not the document).
 
@@ -685,8 +686,8 @@ Export surface: `exportScene({ binary? })` writes the **live** roots (`ArrayBuff
 **Draw-call batching** (`instancing: true`, the default) collapses repeated primitive meshes into `InstancedMesh`es grouped by `(geometry parameters, material fields)`. The object model does not change: every document object keeps its own `Object3D`, transform, material instance and pick entry, so `getObjectById()`, `exportScene()`, undo and the gizmo behave exactly as before — only the *drawing* is shared. Object identities move to layer `1` (`BATCH_PROXY_LAYER`) so the camera no longer renders them:
 
 - **Picking is unaffected inside the SDK** (`picker.ts` calls `raycaster.layers.enableAll()`), but a host that raycasts the scene itself must enable the layer too, or call `pick()`.
-- **Selected objects, material overrides and asset instances are never batched** — each needs its own draw call and gets one.
-- **Not batched at all**: glTF assets, transparent/`opacity < 1` materials, sub-tree roots, non-default-layer meshes, and materials with fields that cannot be fingerprinted exactly (`clippingPlanes`, arrays, custom records).
+- **Selected objects, material overrides, and animated/variant asset instances are never batched** — each needs its own draw call and gets one. Static, non-variant glTF asset subtrees are eligible and batched per `(assetId, sub-mesh, material)`.
+- **Not batched at all**: animated/variant glTF assets, transparent/`opacity < 1` materials, non-mesh `Mesh` subclasses (`SkinnedMesh`), non-default-layer meshes, and materials with fields that cannot be fingerprinted exactly (`clippingPlanes`, arrays, custom records).
 - **Chunked, spatially**: a group is cut into `InstancedMesh`es of ≤256 instances, bucketed by world position (a grid cell per chunk), so three's per-mesh frustum test still culls — a narrow close-up submits about a third of a 5 000-object scene instead of all of it, and the fraction keeps falling as scenes grow. Chunks share one geometry + one material clone per group. Measured 5 000 boxes: 22 560 → 30 720 triangles for a wide view, 60 000 → 18 432 for a close-up, 1 881 → 20 draw calls.
 - **Live switch**: `setInstancing(false)` re-evaluates every mounted object (default layer back, batch root removed) without a reload; `setInstancing(true)` re-absorbs whatever is eligible. `<scene-editor instancing="false">` drives it.
 - **Cost**: rarer, longer draw calls — sorting a group by cell happens once per membership change (on the next frame), not per object, and a moved instance keeps its old chunk until the next add/remove (its chunk's bounding sphere grows with it, so nothing is culled wrongly — just less tightly). Set `instancing: false` when a host inspects the scene graph and expects one rendered mesh per object.
@@ -716,7 +717,7 @@ Viewer-side policy setters (all optional on `RuntimeContract`, all presentation-
 | `setTouchAction(value)` | Holds the canvas's `touch-action` against `OrbitControls` **and** `TransformControls`, which both write `none` on connect from their own async imports (see `viewer/touch-action-owner.ts`) |
 | `setEnvironmentImage(url \| null)` / `setSkyboxImage(url \| null, { asEnvironment })` | Custom HDR/EXR/LDR light probe and backdrop. `skybox` doubles as the probe when no `environment-image` URL is set, so one download lights and shows |
 
-**Gizmo mode.** `TransformMode = "translate" | "rotate" | "scale"`. `setTransformMode()` is safe before the TransformControls addon finishes loading — the mode is remembered and applied on mount, so a host toolbar can bind it during boot:
+**Gizmo mode, space, and snap.** `TransformMode = "translate" | "rotate" | "scale"`, `TransformSpace = "world" | "local"`, `TransformSnap = { translation?: number | null; rotation?: number | null; scale?: number | null }`. `setTransformMode()`, `setTransformSpace()`, and `setTransformSnap()` are safe before the TransformControls addon finishes loading — values are remembered and applied on mount, so a host toolbar can bind them during boot:
 
 ```ts
 const runtime = new ThreeRuntime({ canvas });
