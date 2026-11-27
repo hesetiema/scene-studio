@@ -17,7 +17,15 @@ export {
   sanitizeName,
   type DocumentExportFormat,
   type DocumentObjectSource,
-} from "./three/document-export";export type { RendererHandle } from "./three/renderer-handle";
+} from "./three/document-export";
+export type { RendererHandle } from "./three/renderer-handle";
+export {
+  initRenderer,
+  isThenable,
+  resolveRenderer,
+  resolveRendererSync,
+  type RendererFactory,
+} from "./three/resolve-renderer";
 export {
   createTransformControlsBinding,
   type TransformControlsBinding,
@@ -76,7 +84,12 @@ export {
   type EnvironmentRig,
   type EnvironmentView,
 } from "./three/viewer/environment-rig";
-export { createObjectStore, type ObjectStore, type ObjectStoreOptions } from "./three/viewer/object-store";
+export {
+  createObjectStore,
+  type CustomObjectFactory,
+  type ObjectStore,
+  type ObjectStoreOptions,
+} from "./three/viewer/object-store";
 export {
   createContactShadowRig,
   type ContactShadowRig,
@@ -85,6 +98,12 @@ export {
 export { createGizmoRig, type GizmoRig, type GizmoRigOptions, type GizmoControls } from "./three/viewer/gizmo-rig";
 export { createAnimationRig, type AnimationRig } from "./three/viewer/animation-rig";
 export { createRenderLoop, type RenderLoop, type RenderLoopOptions } from "./three/viewer/render-loop";
+export {
+  createFrameLoop,
+  DEFAULT_MAX_DELTA,
+  type FrameLoop,
+  type FrameLoopOptions,
+} from "./three/viewer/frame-loop";
 export {
   collectEmbeddedCameras,
   orbitTargetFor,

@@ -13,7 +13,9 @@ import type {
   CameraControlsOptions,
   DisplayModeId,
   EnvironmentPreset,
+  FrameCallback,
   MorphTargetInfo,
+  ObjectFactory,
   RuntimeContract,
   RuntimeEventMap,
   ToneMappingMode,
@@ -21,6 +23,7 @@ import type {
 } from "../runtime/runtime-contract";
 import { TypedEventBus } from "../runtime/typed-event-bus";
 import type { RendererHandle } from "./renderer-handle";
+import { resolveRenderer, type RendererFactory } from "./resolve-renderer";
 import type { Picker } from "./picker";
 import type { AssetCache } from "../assets/asset-cache";
 import { createRigSet } from "./assembly";
@@ -36,6 +39,7 @@ import type { ContactShadowRig } from "./viewer/contact-shadow";
 import type { GizmoControls, GizmoRig, TransformMode } from "./viewer/gizmo-rig";
 import type { AnimationClipInfo, AnimationRig } from "./viewer/animation-rig";
 import type { RenderLoop } from "./viewer/render-loop";
+import { createFrameLoop, type FrameLoop } from "./viewer/frame-loop";
 import { collectEmbeddedCameras, orbitTargetFor } from "./viewer/embedded-cameras";
 import type { MorphRig } from "./viewer/morph-rig";
 import type { DisplayRig } from "./viewer/display-rig";
@@ -52,14 +56,23 @@ export type { EmbeddedCamera } from "./viewer/embedded-cameras";
 export interface ThreeRuntimeOptions {
   canvas: HTMLCanvasElement;
   /**
-   * Injectable seam: defaults to real WebGLRenderer via createRenderer (D1).
-   * Documented WebGPU opt-in: create a WebGPURenderer, `await renderer.init()`
-   * BEFORE constructing the runtime (the constructor renders), then
-   * `rendererFactory: () => renderer`. Detect silent fallback via
-   * `renderer.backend.isWebGPUBackend === true`. This seam is the only supported
-   * WebGPU path; WebGL2 remains the default.
+   * Pre-built handle, already awaited. `ThreeRuntime.create()` fills this after
+   * it resolves the factory, and it wins over `rendererFactory`.
    */
-  rendererFactory?: (canvas: HTMLCanvasElement) => RendererHandle;
+  renderer?: RendererHandle;
+  /**
+   * Injectable seam: defaults to real WebGLRenderer via createRenderer (D1).
+   *
+   * May return a Promise — `WebGPURenderer` needs `await renderer.init()` before
+   * its first frame. The synchronous constructor cannot await, so a promise is
+   * only accepted through `await ThreeRuntime.create(options)`; passing one to
+   * `new ThreeRuntime()` raises `RENDER_INIT_FAILED` with that hint.
+   *
+   * WebGPU stays a host opt-in: create the renderer, let `create()` finish
+   * `init()`, and check `runtime.rendererBackend` — a device that is missing
+   * falls back to WebGL2 and reports `capability-degraded`, never silently.
+   */
+  rendererFactory?: RendererFactory;
   /** Injectable seam: defaults to real three OrbitControls. */
   orbitControlsFactory?: (
     camera: THREE.Camera,
@@ -148,7 +161,6 @@ export class ThreeRuntime implements RuntimeContract {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: RendererHandle;
-
   readonly #canvas: HTMLCanvasElement;
   readonly #cameraRig: CameraRig;
   readonly #lighting: LightingRig;
@@ -192,8 +204,15 @@ export class ThreeRuntime implements RuntimeContract {
   #contactShadowView: ContactShadowDTO | undefined;
   #controlsReady: Promise<void>;
   #resolveControlsReady!: () => void;
-  #animationFrame: number | null = null;
-  #lastTick = 0;
+  /** The one rAF loop: clips and host `onFrame` callbacks share it. */
+  readonly #frameLoop: FrameLoop;
+  #frameCallbacks = new Set<FrameCallback>();
+  /**
+   * Named builders for `custom` document objects (v6). Read at mount time, so a
+   * factory registered after a document loaded applies to the next load (or to
+   * the next `add`), never retroactively to objects already on screen.
+   */
+  readonly #objectFactories = new Map<string, ObjectFactory>();
   /** Off-screen / hidden-tab pause; see `setRenderingPaused`. */
   #renderingPaused = false;
   /** Cameras authored inside the loaded asset(s), in traversal order. */
@@ -204,6 +223,31 @@ export class ThreeRuntime implements RuntimeContract {
   #pendingCameraName: string | null = null;
   /** Orbit view to restore when leaving an embedded camera. */
   #savedOrbitView: CameraView | null = null;
+  /** Degradations that happened before a host could subscribe. */
+  #pendingDegradations: RuntimeEventMap["capability-degraded"][] = [];
+  /** Each capability is reported once; a repeated skip is the same news. */
+  readonly #degradedCapabilities = new Set<string>();
+  /** False while the constructor is still building; set on its last line. */
+  #constructed = false;
+
+  /**
+   * Construct with a renderer that needs `await` before its first frame.
+   *
+   * `WebGPURenderer.init()` is exactly that, so `create()` awaits the factory,
+   * finishes `init()`, and then hands the resolved handle to the synchronous
+   * constructor. The default WebGL path never needs this and can keep using
+   * `new ThreeRuntime(options)`.
+   */
+  static async create(options: ThreeRuntimeOptions): Promise<ThreeRuntime> {
+    if (options.renderer !== undefined || options.rendererFactory === undefined) {
+      return new ThreeRuntime(options);
+    }
+    const renderer = await resolveRenderer(options.rendererFactory, options.canvas);
+    const rest: ThreeRuntimeOptions = { ...options };
+    // The factory already ran; keeping it would build a second device.
+    delete rest.rendererFactory;
+    return new ThreeRuntime({ ...rest, renderer });
+  }
 
   constructor(options: ThreeRuntimeOptions) {
     this.#canvas = options.canvas;
@@ -221,7 +265,7 @@ export class ThreeRuntime implements RuntimeContract {
     // hands over the runtime's callbacks and keeps the result.
     const rigs = createRigSet({
       scene: this.scene,
-      options,
+      options: { ...options, objectFactories: this.#objectFactories },
       events: this.events,
       hooks: {
         render: (force) => this.#render(force),
@@ -231,11 +275,23 @@ export class ThreeRuntime implements RuntimeContract {
         documentObjects: () => this.#document?.objects ?? [],
         selectedObject: () => this.#selectedObject(),
         selectedId: () => this.#selectedIds[0],
+        emitCapabilityDegraded: (payload) => this.#reportDegradation(payload),
       },
     });
 
     this.camera = rigs.camera;
     this.renderer = rigs.renderer;
+
+    // A `WebGPURenderer` with no device quietly builds its WebGL2 backend. That
+    // is the one fallback a host cannot see, so it is reported here and the
+    // event is held until a listener can exist (see `#flushDegradations`).
+    const backend = rigs.renderer.backend;
+    if (backend !== undefined && backend.isWebGPUBackend !== true) {
+      this.#reportDegradation({
+        capability: "webgpu",
+        reason: "WebGPU is unavailable; the renderer fell back to its WebGL2 backend",
+      });
+    }
     this.#lighting = rigs.lighting;
     this.#environment = rigs.environment;
     this.#cameraRig = rigs.cameraRig;
@@ -253,6 +309,19 @@ export class ThreeRuntime implements RuntimeContract {
     this.#contactShadowView = rigs.contactShadowView;
     this.#gizmo = rigs.gizmo;
 
+    // Created here, not in `assembly`: the keep-alive predicate reads this
+    // runtime's own clock sources (the clip transport and the host
+    // subscriptions), and those are exactly what makes rendering stop again.
+    let clipPlaying = false;
+    this.#frameLoop = createFrameLoop({
+      step: (info) => {
+        clipPlaying = this.#animation.update(info.delta);
+        if (clipPlaying) this.#contactShadow.invalidate();
+      },
+      draw: () => this.#render(),
+      shouldRun: () => clipPlaying || this.#frameCallbacks.size > 0,
+    });
+
     // Seed the sampler so mounting never fakes a camera move.
     this.#lastCameraSample = this.#cameraRig.readView();
 
@@ -263,6 +332,41 @@ export class ThreeRuntime implements RuntimeContract {
     }
 
     this.resize();
+    this.#constructed = true;
+  }
+
+  /** Which backend actually draws; see {@link RuntimeContract.rendererBackend}. */
+  get rendererBackend(): "webgl" | "webgpu" | "unknown" {
+    const handle = this.renderer as RendererHandle | undefined;
+    if (handle?.backend !== undefined) {
+      return handle.backend.isWebGPUBackend === true ? "webgpu" : "webgl";
+    }
+    if (handle?.isWebGLRenderer === true) return "webgl";
+    return "unknown";
+  }
+
+  /** Record a degradation; flush it once a host can be listening. */
+  #reportDegradation(payload: RuntimeEventMap["capability-degraded"]): void {
+    if (this.#degradedCapabilities.has(payload.capability)) return;
+    this.#degradedCapabilities.add(payload.capability);
+    if (this.#constructed) {
+      this.events.emit("capability-degraded", payload);
+      return;
+    }
+    this.#pendingDegradations.push(payload);
+  }
+
+  /**
+   * Deliver what happened during construction. The first host-driven render is
+   * the earliest moment a listener can exist, so construction-time skips
+   * (`ibl` on a stub renderer, `webgpu` fallback) wait here instead of being
+   * dropped.
+   */
+  #flushDegradations(): void {
+    if (this.#pendingDegradations.length === 0) return;
+    const pending = this.#pendingDegradations;
+    this.#pendingDegradations = [];
+    for (const payload of pending) this.events.emit("capability-degraded", payload);
   }
 
   /** Resolves when TransformControls (gizmo) is mounted, or immediately if disabled. */
@@ -303,12 +407,52 @@ export class ThreeRuntime implements RuntimeContract {
       return;
     }
     this.#render(true);
-    if (this.#animation.playing) this.#ensureAnimationLoop();
+    if (this.#animation.playing || this.#frameCallbacks.size > 0) this.#ensureAnimationLoop();
+  }
+
+  /**
+   * Run `callback` once per rendered frame. See
+   * {@link RuntimeContract.onFrame} — the runtime already runs a loop for
+   * clips, so subscribing costs no second rAF.
+   */
+  onFrame(callback: FrameCallback): () => void {
+    const unsubscribe = this.#frameLoop.subscribe(callback);
+    this.#frameCallbacks.add(callback);
+    this.#ensureAnimationLoop();
+    return () => {
+      unsubscribe();
+      if (!this.#frameCallbacks.delete(callback)) return;
+      // The loop notices on its next frame (`shouldRun`), which is exactly one
+      // frame later — no need to cancel here, and cancelling from inside a
+      // callback would drop the frame in flight.
+      if (this.#frameCallbacks.size === 0 && !this.#animation.playing) {
+        this.#stopAnimationLoop();
+      }
+    };
   }
 
   // -------------------------------------------------------------------------
   // RuntimeContract
   // -------------------------------------------------------------------------
+
+  /**
+   * Register the builder a `custom` document object names through `factory`.
+   *
+   * Re-registering the same name replaces it and the returned disposer restores
+   * whatever was there before — hot reload keeps one table instead of leaking a
+   * registration per edit. Objects already mounted are untouched; a document
+   * reload (or `add`) picks the new factory up.
+   */
+  registerObjectFactory(name: string, factory: ObjectFactory): () => void {
+    const previous = this.#objectFactories.get(name);
+    this.#objectFactories.set(name, factory);
+    return () => {
+      // A later registration owns the slot now: leave it alone.
+      if (this.#objectFactories.get(name) !== factory) return;
+      if (previous === undefined) this.#objectFactories.delete(name);
+      else this.#objectFactories.set(name, previous);
+    };
+  }
 
   async loadDocument(doc: SceneDocument): Promise<void> {
     this.#stopAnimationLoop();
@@ -332,6 +476,9 @@ export class ThreeRuntime implements RuntimeContract {
     this.#refreshCameras();
     this.#maybeAutoplay();
     this.#render();
+    // The loop was stopped above; a host that subscribed before the document
+    // existed would otherwise never get a frame again.
+    if (this.#frameCallbacks.size > 0) this.#ensureAnimationLoop();
     this.events.emit("load", { sceneId: doc.sceneId });
   }
 
@@ -412,7 +559,8 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   flushDisposers(): void {
-    this.#stopAnimationLoop();
+    this.#frameCallbacks.clear();
+    this.#frameLoop.dispose();
     this.#animation.dispose();
     // Materials first, then positions: both restore document state, and the
     // object store below releases the meshes they would walk.
@@ -1305,6 +1453,9 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   #render(force = false): void {
+    // The earliest host-driven frame is also the earliest moment a listener can
+    // exist, so construction-time skips are delivered here rather than lost.
+    if (this.#constructed) this.#flushDegradations();
     // Off-screen viewers (IntersectionObserver / hidden tab) keep their state
     // but must not draw; a capture or a resume passes `force`.
     if (this.#renderingPaused && !force) return;
@@ -1321,32 +1472,12 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   #ensureAnimationLoop(): void {
-    if (this.#animationFrame !== null) return;
-    if (typeof requestAnimationFrame !== "function") return;
-
-    const raf = requestAnimationFrame;
-    this.#lastTick = typeof performance !== "undefined" ? performance.now() : Date.now();
-
-    const tick = (now: number): void => {
-      this.#animationFrame = null;
-      const delta = Math.max(0, now - this.#lastTick) / 1000;
-      this.#lastTick = now;
-      // Clamp: a backgrounded tab must not jump the clip forward by seconds.
-      const playing = this.#animation.update(Math.min(delta, 0.1));
-      if (playing) this.#contactShadow.invalidate();
-      this.#render();
-      if (playing) this.#animationFrame = raf(tick);
-    };
-
-    this.#animationFrame = raf(tick);
+    if (this.#renderingPaused) return;
+    this.#frameLoop.start();
   }
 
   #stopAnimationLoop(): void {
-    if (this.#animationFrame === null) return;
-    if (typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(this.#animationFrame);
-    }
-    this.#animationFrame = null;
+    this.#frameLoop.stop();
   }
 }
 

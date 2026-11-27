@@ -51,12 +51,25 @@ function v4ToV5(doc: RawDocument): RawDocument {
   return next;
 }
 
+/**
+ * v6 added the `custom` object type plus the optional `factory` / `params`
+ * fields it carries. A document without a `custom` object is already a valid v6
+ * document, so — as with v3, v4 and v5 — only the stamp changes. Hosts that
+ * never register a factory keep loading every v5 document untouched.
+ */
+function v5ToV6(doc: RawDocument): RawDocument {
+  const next: RawDocument = { ...doc };
+  next.schemaVersion = 6;
+  return next;
+}
+
 /** Append-only; each entry must advance exactly one version (D7/D22). */
 export const migrations: readonly Migration[] = [
   { from: 1, to: 2, migrate: v1ToV2 },
   { from: 2, to: 3, migrate: v2ToV3 },
   { from: 3, to: 4, migrate: v3ToV4 },
   { from: 4, to: 5, migrate: v4ToV5 },
+  { from: 5, to: 6, migrate: v5ToV6 },
 ];
 
 export interface MigrationReport {

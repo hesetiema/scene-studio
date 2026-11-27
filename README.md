@@ -2,9 +2,9 @@
 
 Embeddable 3D scene editor and model viewer for the web. Published as
 [`@scenio/scene-editor`](https://www.npmjs.com/package/@scenio/scene-editor).
-This repo tracks `0.7.1`. Run `npm view @scenio/scene-editor dist-tags` to see what is live.
+This repo tracks `0.8.0`. Run `npm view @scenio/scene-editor dist-tags` to see what is live.
 
-**[Live demo →](https://hesetiema.github.io/scene-studio/)** · [![Pages](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml/badge.svg)](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml) — the studio with a sample model loaded, plus the [vent demo](https://hesetiema.github.io/scene-studio/vent-demo.html) on a sanitized snapshot. Everything else in `apps/playground` is a local test host.
+**[Live demo →](https://hesetiema.github.io/scene-studio/)** · [Examples](https://hesetiema.github.io/scene-studio/examples.html) · [![Pages](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml/badge.svg)](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml) — the studio with a sample model loaded, a [programmatic examples page](https://hesetiema.github.io/scene-studio/examples.html) (eight primitives, a cloned subtree, a custom node driven by `onFrame` — no data dependency, works on a fresh clone), plus the [vent demo](https://hesetiema.github.io/scene-studio/vent-demo.html) on a sanitized snapshot. Everything else in `apps/playground` is a local test host.
 
 **Docs:** English (this page) · [简体中文](README.zh-CN.md) · [Architecture & benchmarks](docs/ARCHITECTURE.md) · [Package quick start](packages/scene-editor/README.md) · [API reference](packages/scene-editor/API.md)
 
@@ -134,13 +134,21 @@ Playground: `pnpm --filter @scenio/playground dev` → <http://127.0.0.1:3000>
 (see [apps/playground/README.md](apps/playground/README.md)). A loaded model opens in
 **viewer** mode there; the header's 编辑 switch reveals the authoring chrome
 (`?mode=editor` boots straight into it). Host-shaped API regression lives in the SDK unit tests;
-the browser e2e suites target the studio, the minimal host page and the perf bench.
+the browser e2e suites target the studio, the minimal host page, the examples page and the perf bench
+(`examples.html` needs no local data, so it is the page a fresh clone can actually render).
 
 ## Status and roadmap
 
-`0.7.1` alpha is published and is the current npm `latest`. The API may still shift before `1.0.0`;
-after that, semver applies.
+`0.8.0` alpha is in this repo; `0.7.1` is the current npm `latest`. The API may still shift before
+`1.0.0`; after that, semver applies.
 
+- **`0.8.0`** — three extension seams and two editing gaps closed. `onFrame(cb)` runs callbacks between
+  the mixer and the draw, on the same rAF as playback (no subscribers, no loop) — the "animate without
+  a clip" answer. `rendererFactory` may return a Promise (WebGPU), so `ThreeRuntime.create()` is the
+  async constructor, and a `capability-degraded` event reports skipped IBL / contact shadow / WebGL2
+  fallback instead of failing silently. Schema v6 adds `type: "custom"` nodes whose content comes from
+  a host factory registered with `registerObjectFactory()`. `cloneObject()` copies a whole subtree as
+  one undo step. `examples.html` shows all of it with zero external assets.
 - **`0.7.1`** — tag-driven releases now publish through npm trusted publishing (OIDC): no token,
   no human OTP, provenance attestation attached automatically. SDK fixes: repaint after a
   material-variant switch, `dirty` compared against the last clean view; BIM loading moved out of

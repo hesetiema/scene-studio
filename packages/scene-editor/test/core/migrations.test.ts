@@ -14,6 +14,7 @@ describe("migrateSceneDocument", () => {
       { from: 2, to: 3 },
       { from: 3, to: 4 },
       { from: 4, to: 5 },
+      { from: 5, to: 6 },
     ]);
     expect(document).toEqual({
       ...v1,
@@ -29,8 +30,9 @@ describe("migrateSceneDocument", () => {
       { from: 2, to: 3 },
       { from: 3, to: 4 },
       { from: 4, to: 5 },
+      { from: 5, to: 6 },
     ]);
-    // v3/v4 only added optional fields, so the payload is identical apart from the stamp.
+    // v3/v4/v5/v6 only added optional fields, so the payload is identical apart from the stamp.
     expect(document).toEqual({ ...v2, schemaVersion: SCHEMA_VERSION });
   });
 
@@ -88,6 +90,29 @@ describe("migrateSceneDocument", () => {
         supported: [1, SCHEMA_VERSION],
       });
     }
+  });
+
+  it("upgrades a v5 document by stamping the version only", () => {
+    const v5 = {
+      schemaVersion: 5,
+      sceneId: "s",
+      revision: 2,
+      objects: [
+        {
+          id: "obj-1",
+          type: "mesh",
+          name: "Box",
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      ],
+      // A v5 document without `custom` objects is already a valid v6 document.
+      view: createDefaultViewState(),
+    };
+    const { document, applied } = migrateSceneDocument(v5);
+    expect(applied).toEqual([{ from: 5, to: 6 }]);
+    expect(document).toEqual({ ...v5, schemaVersion: SCHEMA_VERSION });
   });
 
   it("keeps the registry contiguous up to SCHEMA_VERSION", () => {

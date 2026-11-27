@@ -84,6 +84,12 @@ export interface ContactShadowOptions {
    * the body and only the feet contribute.
    */
   animated?: () => boolean;
+  /**
+   * Fired once when a document asks for a contact shadow and the renderer
+   * cannot render targets. The catcher is simply hidden otherwise, which reads
+   * as "the shadow setting does nothing".
+   */
+  onUnavailable?: (reason: string) => void;
 }
 
 export interface ContactShadowRig {
@@ -119,6 +125,15 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
     | null
     | undefined;
   const canRender = gl?.isWebGLRenderer === true;
+  /** One report per rig: the first document that asked for a shadow. */
+  let degradationReported = false;
+  const reportUnavailable = (): void => {
+    if (canRender || degradationReported) return;
+    degradationReported = true;
+    options.onUnavailable?.(
+      "The renderer has no WebGL context, so the contact shadow was skipped",
+    );
+  };
 
   const depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.BasicDepthPacking });
   depthMaterial.side = THREE.DoubleSide;
@@ -285,7 +300,9 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
 
   return {
     applyView(settings: ContactShadowDTO | undefined, bounds: THREE.Box3): void {
-      const enabled = settings?.enabled === true && canRender;
+      const requested = settings?.enabled === true;
+      if (requested) reportUnavailable();
+      const enabled = requested && canRender;
       catcher.visible = enabled;
       if (!enabled) return;
 

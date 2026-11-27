@@ -1,6 +1,6 @@
 # API reference — @scenio/scene-editor
 
-Version: `0.7.1`. Types are the contract; runtime values match the names below. Three entry points: `.` (core), `./element`, `./three`. The package ships no stylesheet; layout is the host's job.
+Version: `0.8.0`. Types are the contract; runtime values match the names below. Three entry points: `.` (core), `./element`, `./three`. The package ships no stylesheet; layout is the host's job.
 
 Docs: [English README](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.md) · [简体中文](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.zh-CN.md) · [Project overview](https://github.com/hesetiema/scene-studio/blob/main/README.md)
 
@@ -34,9 +34,12 @@ const editor = createSceneEditor({ runtime }); // RuntimeContract required
 | `removeObject` | `(id) => void` | Removes the object **and its subtree**, children first. One undo step; undo restores the original array order |
 | `reparent` | `(id, parentId) => void` | `undefined` = scene root. Rejects missing parents, self-parenting and cycles |
 | `setMaterial` | `(id, material \| undefined) => void` | Sets or clears the override; `undefined` restores what the asset shipped with |
+| `cloneObject` | `(id, options?) => Promise<string>` | Copies the object **and its subtree** right after the original, fresh ids, one undo step; resolves with the clone's root id. `options.offset` (`Vec3`) shifts only that root. The copy keeps the original's parent, so it lands beside it; mounting is root-first and a failure rolls the already-mounted copy back |
 | `executeCommand` | `(command: Command) => void` | **First-class entry** for host-defined undoable actions (compare PlayCanvas `history.add`) |
 | `undo` / `redo` | `() => boolean` | Whether an action ran |
 | `requestSave` | `() => void` | Emits `save-request` with `{ reason: "manual", document, revision }` |
+| `onFrame` | `(callback) => () => void` | Per-frame hook (`{ delta, elapsed }`); runs after the mixers, before the draw. Throws `lifecycle` when the runtime has no `onFrame` |
+| `registerObjectFactory` | `(name, factory) => () => void` | Host factory for `custom` nodes. Register before loading; the returned function unregisters. Throws `lifecycle` when the runtime cannot host foreign objects |
 | `getViewState` | `() => ViewState` | Live viewport view |
 | `setViewState` | `(view: ViewState) => void` | Record + apply a view; dirty while it differs from the saved one, never undoable |
 | `on(type, handler)` | returns `() => void` | Typed subscription; call the returned function to unsubscribe |
@@ -78,19 +81,19 @@ Also exported: `handleEditorKeyCommand(target, event)` — the raw key-mapping f
 
 | Export | Kind | Description |
 |---|---|---|
-| `SceneDocumentSchema` | `z.ZodType<SceneDocument>` | Strict object: `schemaVersion` (literal 3), `sceneId`, `revision`, `objects[]`, `view` |
+| `SceneDocumentSchema` | `z.ZodType<SceneDocument>` | Strict object: `schemaVersion` (literal 6), `sceneId`, `revision`, `objects[]`, `view` |
 | `ViewStateSchema` | `z.ZodType<ViewState>` | Strict `view` section: `camera`, `lights` (fixed `ambient` + `directional`, optional `additional` array), `environment` |
-| `SceneObjectSchema` | `z.ZodType<SceneObjectDTO>` | Strict object: `id`, `type` (`"mesh" \| "group" \| "primitive"`), `name`, optional `assetId` / `parentId` / `geometry` / `material` / `metadata`, required `position` / `rotation` / `scale` tuples. Cross-field refines: `primitive` requires `geometry`, forbids `assetId`; `geometry` is invalid on non-primitives |
+| `SceneObjectSchema` | `z.ZodType<SceneObjectDTO>` | Strict object: `id`, `type` (`"mesh" \| "group" \| "primitive" \| "custom"`), `name`, optional `assetId` / `parentId` / `geometry` / `material` / `metadata` / `factory` / `params`, required `position` / `rotation` / `scale` tuples. Cross-field refines: `primitive` requires `geometry`, forbids `assetId`; `geometry` is invalid on non-primitives; `custom` requires `factory`, forbids `assetId` / `geometry`; `factory` / `params` are invalid on the built-in types |
 | `PrimitiveGeometrySchema` | `z.discriminatedUnion` | `kind`: `box` \| `sphere` \| `cylinder` \| `cone` \| `torus` \| `plane` \| `capsule` \| `icosahedron`. Every size/segment parameter is optional; the three factory applies its documented default |
 | `MaterialSchema` | `z.ZodType<MaterialDTO>` | Strict: optional `color`, `roughness`, `metalness`, `emissive`, `emissiveIntensity`, `opacity`, `flatShading`, `wireframe`. `opacity < 1` implies `transparent` |
 | `AdditionalLightSchema` | `z.discriminatedUnion` | `kind`: `directional` \| `point` \| `spot` \| `hemisphere`; used by `view.lights.additional` |
-| `SceneDocument`, `SceneObjectDTO`, `SceneObjectType`, `ViewState`, `PrimitiveGeometry`, `MaterialDTO`, `AdditionalLightDTO` | type | Inferred from the schemas above |
+| `SceneDocument`, `SceneObjectDTO`, `SceneObjectType`, `ViewState`, `PrimitiveGeometry`, `MaterialDTO`, `AdditionalLightDTO` | type | Inferred from the schemas above. `CustomObjectDTO` (runtime-contract) narrows `SceneObjectDTO` to `type: "custom"` with a required `factory` |
 | `Vec3` / `EulerXYZ` | type | `readonly [number, number, number]`; rotation is Euler XYZ in **radians** |
 
 | Function | Signature | Description |
 |---|---|---|
 | `parseSceneDocument` | `(input: unknown, opts?: ParseSceneDocumentOptions) => SceneDocument` | Migrations run first, then zod parse; throws `SceneEditorError("validation")` on invalid input |
-| `migrateSceneDocument` | `(doc: unknown) => MigrationResult` | Generic migration registry: walks v1 → v2 → v3, reports every `applied` step. v3 only added optional fields, so a v2 payload survives unchanged |
+| `migrateSceneDocument` | `(doc: unknown) => MigrationResult` | Generic migration registry: walks v1 → v6, reports every `applied` step. v3 … v6 only added optional fields (v6 adds the `custom` object type), so an older payload survives unchanged apart from the version stamp |
 | `createDefaultViewState` | `() => ViewState` | Engine-default `view` |
 | `validateHierarchy` | `(doc: SceneDocument) => void` | Parent references must resolve; throws `SceneEditorError("validation")` |
 
@@ -113,7 +116,7 @@ const doc = createDocumentFromAsset({
   name: "Fox",
   view: { camera: { position: [3.4, 2.1, 3.8] }, environment: { gridVisible: false } },
 });
-// → { schemaVersion: 3, sceneId: "scene-Fox", objects: [{ id: "fox-mesh", assetId: "fox", … }] }
+// → { schemaVersion: 6, sceneId: "scene-Fox", objects: [{ id: "fox-mesh", assetId: "fox", … }] }
 ```
 
 `ViewPatch` is a deep partial of `ViewState`:
@@ -180,6 +183,23 @@ interface RuntimeContract {
   setTouchAction?(value: string): void;
   /** Optional: transport policy (`autoplay`, clip name, crossfade, one-shot). */
   setAnimationOptions?(options: AnimationOptions): void;
+  /**
+   * Optional: run `callback` once per frame — after the mixers advanced, before
+   * the draw — so a host animation and the clip in flight land in the same
+   * frame. The loop only runs while a clip plays or a subscriber exists; the
+   * returned function unsubscribes, and the last one parks the loop again.
+   */
+  onFrame?(callback: FrameCallback): () => void;
+  /**
+   * Optional: register the host object factory a `custom` node names. The
+   * registry is read when an object mounts, so register before `loadDocument`
+   * (or before `addObject`). Re-registering a name replaces it; the returned
+   * function unregisters, and only while that factory is still the registered
+   * one. A node whose factory is missing fails loudly — `loadDocument` reports
+   * it through the `error` event and mounts the rest of the document;
+   * `addObject` rejects — instead of mounting a placeholder.
+   */
+  registerObjectFactory?(name: string, factory: ObjectFactory): () => void;
 
   // Optional: playback transport (model-viewer's `availableAnimations` /
   // `animationName` / `paused` / `play()` / `pause()` / `currentTime` /
@@ -249,7 +269,13 @@ interface RuntimeContract {
   ): boolean;
 
   readonly events: RuntimeEventBus;
+  /** Optional: which backend actually draws; `"unknown"` when the runtime has none. */
+  readonly rendererBackend?: "webgl" | "webgpu" | "unknown";
 }
+
+/** One frame's clock. `delta` is clamped to 0.1 s; both fields are reused per frame — copy them. */
+type FrameInfo = { readonly delta: number; readonly elapsed: number };
+type FrameCallback = (info: FrameInfo) => void;
 
 /** One clip on the mounted content: `${objectId}#${index}` is the stable id. */
 type AnimationClipInfo = {
@@ -284,6 +310,7 @@ type Transform = {
 | `pause` | `null` — playback stopped from a playing state (never on load: a runtime starts paused) |
 | `loop` | `{ count, name }` — the clip in flight completed a wrap; `count` starts at 1 per clip |
 | `finished` | `{ objectId, name }` — a one-shot clip reached its last frame |
+| `capability-degraded` | `{ capability: "ibl" \| "webgpu" \| "contact-shadow", reason: string }` — a requested effect fell back to something cheaper (no PMREM without WebGL, no contact shadow, WebGPU on its WebGL2 backend). At most once per capability, and **not** an `error`: the scene did render |
 
 | Export | Description |
 |---|---|
@@ -312,7 +339,7 @@ Glue between an element and a runtime: owns history, selection, document snapsho
 | `loadDocument` | `(input: unknown) => Promise<void>` | Parse + hand to runtime; clears history & selection. Serialized — call order decides the final document |
 | `getDocument` | `() => SceneDocument` | Deep clone snapshot; throws `lifecycle` if nothing loaded |
 | `applyTransform` | `(id, from, to) => void` | One undoable command updating runtime + stored doc |
-| `addObject` / `removeObject` / `reparent` / `setMaterial` | as named | Object-graph commands. `addObject` is async (asset load) and validates through `SceneObjectSchema` + `validateHierarchy`; the rest are synchronous and go through the same hierarchy rules |
+| `addObject` / `removeObject` / `reparent` / `setMaterial` / `cloneObject` | as named | Object-graph commands. `addObject` and `cloneObject` are async (asset mount) and validate through `SceneObjectSchema` + `validateHierarchy`; `cloneObject` copies the subtree, remaps ids and returns the new root id; the rest are synchronous and go through the same hierarchy rules |
 | `applyRemote` | `(input, { baseRevision }) => Promise<void>` | Fast-forward only if clean and `revision === baseRevision + 1`; otherwise throws structured `conflict` (never auto-merges) |
 | `executeCommand` / `undo` / `redo` / `markClean` / `markSaved` | as named | `markSaved(serverRevision)` adopts server revision and clears dirty |
 | `select` / `clearSelection` | `(ids) => void` / `() => void` | |
@@ -445,7 +472,7 @@ The base URL holds three's own payload layout — copying `node_modules/three/ex
 
 | Member | Kind | Description |
 |---|---|---|
-| `runtimeFactory` | **static** | `(canvas, options?) => RuntimeContract`. Defaults to `ThreeRuntime` + lazy GLTF. Override before connect to inject assets / WebGPU / test fakes |
+| `runtimeFactory` | **static** | `(canvas, options?) => RuntimeContract`. Defaults to `ThreeRuntime` + lazy GLTF. Override before connect to inject assets / WebGPU / test fakes. Must be **synchronous**: for WebGPU, `await ThreeRuntime.create(...)` first and return the resolved runtime |
 | `assetResolver` | property | Host `AssetResolver`; set **before** connect/ready |
 | `src` | attribute / property | Preview source (`glb` / `gltf`). Synthesizes a one-mesh document and auto-frames it. **Declarative:** read once at connect; later changes are ignored. An explicit `loadDocument()` takes precedence |
 | `mode` | attribute / property | `viewer` \| `editor`. Absent = derived: `src` preview → viewer, host document → editor. A viewer keeps orbit/zoom and drops authoring chrome (gizmo, click-to-select, `G`/`R`/`S`, undo keys). Effective value mirrored to `data-mode` |
@@ -484,6 +511,8 @@ The base URL holds three's own payload layout — copying `node_modules/three/ex
 | `queryHotspot(name)` | method | Live state of a `slot="hotspot-<name>"` anchor: `{ position, normal, canvasPosition, facingCamera }`, or `null` when no anchor carries that slot / the projection is non-finite. The vectors are `{x, y, z}` objects (model-viewer's shape), unlike this repo's tuples — host code written for model-viewer keeps working |
 | `updateHotspot({ name, position?, normal?, surface? })` | method | Move an anchor without touching the DOM: `name` is the full slot name (`"hotspot-tank"`), `position` / `normal` are **strings** in `data-position` / `data-normal` syntax (`"1m 2m 3m"` accepted). Omitted fields are left alone, unparseable fields are ignored, unknown names are a silent no-op. `surface` is accepted for signature compatibility and has no effect (surface tracking is not implemented) |
 | `toDataURL(type?, quality?)` / `toBlob(type?, quality?)` | method | Render, then capture the canvas (`image/png` by default). Throws a `lifecycle` error when the runtime cannot capture |
+| `onFrame(callback)` | method | Per-frame hook for host animation; returns the unsubscribe function. Runs after the mixers and before the draw, so a clip and host motion share one frame. On-demand rendering is unchanged: the loop runs only while a clip plays or a subscriber exists, and the last unsubscribe parks it. Throws `lifecycle` when the runtime has no `onFrame` |
+| `registerObjectFactory(name, factory)` | method | Host factory for `custom` nodes: `(dto) => Object3D \| { object, dispose? }`. Register before the load that names it; returns the unregister function. Throws `lifecycle` when the runtime cannot host foreign objects |
 | `exportScene({ binary? })` | method | Export the document objects as GLB (`binary: true`, the default) or `.gltf` JSON. Throws a `lifecycle` error when unsupported |
 | `exportDocument({ format? })` | method | Export the **document** as a `Blob` — `glb` (default), `gltf` or `obj`. Unlike `exportScene()` it re-applies the stored transforms onto clones, so preview-only state (explode offsets, display-mode materials, a gizmo mid-drag) never reaches the file. Clips stay with the asset. Throws `lifecycle` when the runtime has no `exportDocument` |
 | `loadFiles(files)` | method | Load a dropped/picked file set (`.glb`, `.gltf` + `.bin`/textures, `.obj`, `.stl`). Picks the primary file (`createFileBundleUrl`), mints the Blob URLs, synthesizes the one-mesh document (`createDocumentFromAsset`), then runs the `src` path: decoders, framing, held `load` event, error overlay. The bundle is revoked on the next `loadFiles()` / on disconnect. Requires the runtime to honour `RuntimeFactoryOptions.assetResolver` (the default factory does) |
@@ -500,6 +529,7 @@ The base URL holds three's own payload layout — copying `node_modules/three/ex
 | `applyTransform(id, from, to)` | method | One undoable command |
 | `addObject(dto)` | method | Async; resolves after the object is mounted and recorded |
 | `removeObject(id)` / `reparent(id, parentId)` / `setMaterial(id, material)` | method | Undoable object-graph edits (see the facade table above) |
+| `cloneObject(id, options?)` | method | Async; resolves with the copy's root id (see the facade table above) |
 | `applyRemote(input, { baseRevision })` | method | Inbound remote update: fast-forward or throw structured `conflict` |
 | `executeCommand(cmd)` | method | Escape hatch for custom `Command`s |
 | `undo()` / `redo()` | method | Also bound to keyboard (see `CAPTURED_COMBOS`) |
@@ -572,6 +602,7 @@ Every event is dispatched **on the element itself** with `bubbles: false`, `comp
 | `pause` | `{}` | no | no | Playback was stopped from a playing state. A viewer starts paused, so this never fires on load | 0.7.0 |
 | `loop` | `{ count, name }` | no | no | The clip in flight completed a wrap; `count` starts at 1 for each new clip (three's own wrap counter) | 0.7.0 |
 | `finished` | `{ objectId, name }` | no | no | A one-shot clip (`pause-at-end`) reached its last frame | 0.7.0 |
+| `capability-degraded` | `{ capability: "ibl" \| "webgpu" \| "contact-shadow", reason }` | no | no | A requested effect fell back (no IBL without PMREM, no contact shadow, WebGPU on WebGL2). Once per capability; the scene rendered, so **no** error overlay | 0.8.0 |
 | `poster-dismissed` | `{}` | no | no | The `slot="poster"` overlay was dismissed (auto after load, first interaction, or `dismissPoster()`). Edge-triggered. **Element-only** | 0.7.0 |
 | `error` | `{ code, message, cause? }` | no | no | Any SDK failure, including runtime/asset errors (`AssetErrorCode` values are forwarded verbatim) | ≤ 0.5.0 |
 
@@ -623,12 +654,16 @@ Advanced integration only. All three.js imports live behind this layer — Core/
 | Export | Description |
 |---|---|
 | `ThreeRuntime` | Production `RuntimeContract` on WebGL2 (default). Owns scene, camera, lights, grid, OrbitControls, TransformControls, raycasting, render loop |
+| `ThreeRuntime.create(options)` | **Static async constructor** for a renderer that is not ready synchronously (WebGPU): resolves the factory, awaits `renderer.init()`, then constructs. With no `rendererFactory` it is `Promise.resolve(new ThreeRuntime(options))` |
 | `ThreeRuntimeOptions` | See below |
 
 ```ts
 interface ThreeRuntimeOptions {
   canvas: HTMLCanvasElement;
-  rendererFactory?: (canvas) => RendererHandle; // default: createRenderer (WebGL2)
+  /** Sync handle, or a Promise — a Promise must go through `await ThreeRuntime.create()`. */
+  rendererFactory?: RendererFactory;
+  /** Pre-resolved handle (what `create()` passes through); wins over `rendererFactory`. */
+  renderer?: RendererHandle;
   orbitControlsFactory?: (camera, domElement) => { update; dispose } | null;
   transformControlsFactory?: (camera, domElement) => TransformControlsLike;
   enableControls?: boolean; // false = headless
@@ -636,11 +671,12 @@ interface ThreeRuntimeOptions {
   instancing?: boolean; // false = one draw call per mesh (default true; live via setInstancing)
   resources?: SharedResourcePool; // placeholder geometry/material dedupe (default: one per runtime)
   assetCache?: AssetCache;
+  objectFactories?: ReadonlyMap<string, ObjectFactory>; // host factories for `custom` nodes
   transformMode?: TransformMode; // default: "translate"
 }
 ```
 
-Public members: `scene`, `camera`, `renderer`, `events`, `controlsReady`, `resize(w?, h?)`, `interactive` (getter), `setInteractive(on)`, `instancing` (via `setInstancing(on)`), `resourceStats` (getter), `transformMode` (getter), `setTransformMode(mode)`. Scene/camera/lights/grid are engine state — never persisted.
+Public members: `scene`, `camera`, `renderer`, `events`, `controlsReady`, `resize(w?, h?)`, `interactive` (getter), `setInteractive(on)`, `instancing` (via `setInstancing(on)`), `resourceStats` (getter), `transformMode` (getter), `setTransformMode(mode)`, `onFrame(callback)`, `registerObjectFactory(name, factory)`, `rendererBackend` (getter). Scene/camera/lights/grid are engine state — never persisted.
 
 Export surface: `exportScene({ binary? })` writes the **live** roots (`ArrayBuffer` / `.gltf` JSON string); `exportDocument(doc, { format? })` writes a document's stored transforms as a `Blob` (`glb` default, `gltf`, `obj`). The second one exists because preview state lives on the same objects — an exploded view or a display-mode material would otherwise end up in the file. Both import their exporter on demand, and neither carries animation clips (clips belong to the asset, not the document).
 
@@ -715,21 +751,25 @@ runtime.playAnimation("obj-1", 0);
 | `createCameraRig` | Camera + OrbitControls lifecycle, `readView()` / `applyView()` / `easeTo()` / `finishEase()`, `applyControls()` (limits/verbs/sensitivity), `setAutoRotate()`, `resetTurntableRotation()`, and `touch-action` ownership (held against both canvas addons) |
 | `createLightingRig` | Ambient + directional lights, view read/apply |
 | `createEnvironmentRig` | Background + floor grid |
-| `createObjectStore` | id → Object3D registry, asset instantiation, disposal |
+| `createObjectStore` | id → Object3D registry, asset instantiation, disposal. `objectFactories` supplies the host factories `custom` nodes name; `CustomObjectFactory` is the three-typed signature to write them against (return a bare `Object3D` when the host owns its lifetime, or `{ object, dispose }` when it wants a teardown call) |
 | `createGizmoRig` | TransformControls mount / mode / selection binding |
 | `createAnimationRig` | glTF clips, mixers, transport |
 | `createDisplayRig` | Viewport shading (`display-mode`): shared override material per mode, document meshes + batch chunks, exact restore on `studio` |
 | `createExplodeRig` | Component explode (`explode`): document positions as baseline, writes through `applyTransform` so batched instances follow |
 | `createRenderLoop` | Single re-entrancy-guarded render entry |
+| `createFrameLoop` | The only owner of `requestAnimationFrame`: clock with a clamped delta, `step` → subscribers → `draw` ordering, parks itself when `shouldRun()` returns false. Clock-injectable, three-free, unit-tested in node |
 
-**WebGPU opt-in:** construct a `WebGPURenderer`, `await renderer.init()` **before** constructing the runtime (constructor renders once), pass `rendererFactory: () => renderer`. Detect silent fallback via `renderer.backend.isWebGPUBackend === true`. This seam is the only supported WebGPU path; WebGL2 remains the default and the CI-tested renderer.
+**WebGPU opt-in:** build the renderer and let the runtime await it — `const runtime = await ThreeRuntime.create({ canvas, rendererFactory: () => webgpuRenderer })` — which calls `renderer.init()` before the constructor's first render. If the device is missing, a `WebGPURenderer` quietly builds its WebGL2 backend; `runtime.rendererBackend` tells you which one actually draws, and a `capability-degraded` event (`capability: "webgpu"`) fires once instead of failing. Passing a Promise to the sync constructor throws `render-init-failed` with the fix in the message. WebGL2 remains the default and the CI-tested renderer.
 
 ### Renderer
 
 | Export | Description |
 |---|---|
 | `createRenderer(canvas, options?)` | Single creation site for WebGLRenderer; failures → `SceneEditorError("render-init-failed")`. Options: `antialias` (default true), `maxPixelRatio` (default 2), `alpha` (default **true** — a `null` scene background shows the page through the canvas) |
-| `RendererHandle` | Structural slice: `render`, `setSize`, `setPixelRatio`, `dispose` |
+| `RendererHandle` | Structural slice: `render`, `setSize`, `setPixelRatio`, `dispose`; optional `toneMapping`, `toneMappingExposure`, `isWebGLRenderer`, `backend`, `init()` |
+| `RendererFactory` | `(canvas) => RendererHandle \| Promise<RendererHandle>` — the awaitable form is what `ThreeRuntime.create()` is for |
+| `resolveRenderer(factory, canvas)` / `initRenderer(handle)` | Await the factory result, then `init()` once. Use these when you assemble rigs yourself |
+| `resolveRendererSync(factory, canvas)` / `isThenable(value)` | The sync path the constructor takes; a Promise here throws `render-init-failed` instead of being silently ignored |
 | `CreateRendererOptions` | type above |
 
 ### Transform controls binding
@@ -768,6 +808,7 @@ Meshes above `bvhThreshold` triangles are raycast through a `MeshBVH` (`three-me
 | `applyMaterialFields(material, dto)` | Writes only the declared fields; derives `transparent` / `depthWrite` from `opacity`; unsupported parameters (e.g. `metalness` on an unlit material) are skipped |
 | `applyMaterialOverride(object, dto)` | Walks a subtree, **clones** each mesh material before writing, returns the clones for the caller to dispose. Cloning is required: `Object3D.clone()` shares materials with the cached asset |
 | `PlaceholderObject` | type: `{ object: THREE.Mesh; dispose: () => void }` |
+| `CustomObjectFactory` | type: `(dto: CustomObjectDTO) => THREE.Object3D \| { object: THREE.Object3D; dispose?: () => void }`. Registered on the runtime / `createObjectStore` under the name a `custom` node carries in `factory`. The store still owns name, transform, `userData` tagging, parenting and batching; the factory only builds content |
 
 ### Example plugin
 

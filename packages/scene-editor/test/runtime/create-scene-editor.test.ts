@@ -385,3 +385,31 @@ describe("createSceneEditor — keyboard & lifecycle", () => {
     expect(fake.calls.flushDisposers).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe("createSceneEditor — per-frame callbacks", () => {
+  it("forwards onFrame to the runtime and stops on unsubscribe", async () => {
+    const { editor, fake } = setup();
+    await editor.loadDocument(doc);
+
+    const deltas: number[] = [];
+    const unsubscribe = editor.onFrame((info) => deltas.push(info.delta));
+    expect(fake.frameSubscribers).toBe(1);
+
+    fake.advanceFrame(0.5);
+    expect(deltas).toEqual([0.5]);
+
+    unsubscribe();
+    expect(fake.frameSubscribers).toBe(0);
+    fake.advanceFrame(0.5);
+    expect(deltas).toEqual([0.5]);
+  });
+
+  it("throws a lifecycle error when the runtime has no frame loop", async () => {
+    const { editor, fake } = setup();
+    await editor.loadDocument(doc);
+    // A custom runtime may legitimately omit the whole per-frame surface; an
+    // own property shadows the double's prototype method.
+    Object.defineProperty(fake, "onFrame", { value: undefined, configurable: true });
+    expect(() => editor.onFrame(() => {})).toThrow(/per-frame/i);
+  });
+});

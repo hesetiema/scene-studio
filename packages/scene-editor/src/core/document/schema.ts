@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** Current on-disk document format. Bump together with a migration (D7/D22). */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /** Euler XYZ rotation in radians, stored as [x, y, z] (D3). */
 export type EulerXYZ = readonly [number, number, number];
@@ -239,7 +239,13 @@ export const ViewStateSchema = z.strictObject({
 export const SceneObjectSchema = z
   .strictObject({
     id: z.string().min(1),
-    type: z.enum(["mesh", "group", "primitive"]),
+    /**
+     * `custom` (v6) names a host-registered object factory: the document records
+     * *which* factory and with what parameters, never the three.js object itself,
+     * so a document stays portable and a host that did not register the factory
+     * fails loudly instead of rendering an empty placeholder.
+     */
+    type: z.enum(["mesh", "group", "primitive", "custom"]),
     name: z.string(),
     /** Asset-backed mesh only. Rejected on `primitive` by the refine below. */
     assetId: z.string().min(1).optional(),
@@ -248,6 +254,10 @@ export const SceneObjectSchema = z
     geometry: PrimitiveGeometrySchema.optional(),
     /** Per-object material override; applies to primitives and to asset meshes. */
     material: MaterialSchema.optional(),
+    /** Factory name a `custom` object is built by (required for `custom`). */
+    factory: z.string().min(1).optional(),
+    /** Opaque, factory-owned parameters. Kept out of the validation layer. */
+    params: z.record(z.string(), z.unknown()).optional(),
     position: z.tuple([z.number(), z.number(), z.number()]),
     rotation: z.tuple([z.number(), z.number(), z.number()]),
     scale: z.tuple([z.number(), z.number(), z.number()]),
@@ -264,6 +274,26 @@ export const SceneObjectSchema = z
   .refine((object) => object.type !== "primitive" || object.assetId === undefined, {
     message: "primitive objects cannot carry an assetId",
     path: ["assetId"],
+  })
+  .refine((object) => object.type !== "custom" || object.factory !== undefined, {
+    message: "custom objects require a factory name",
+    path: ["factory"],
+  })
+  .refine((object) => object.type === "custom" || object.factory === undefined, {
+    message: "factory is only valid on custom objects",
+    path: ["factory"],
+  })
+  .refine((object) => object.type === "custom" || object.params === undefined, {
+    message: "params is only valid on custom objects",
+    path: ["params"],
+  })
+  .refine((object) => object.type !== "custom" || object.assetId === undefined, {
+    message: "custom objects cannot carry an assetId",
+    path: ["assetId"],
+  })
+  .refine((object) => object.type !== "custom" || object.geometry === undefined, {
+    message: "custom objects cannot carry geometry",
+    path: ["geometry"],
   });
 
 export const SceneDocumentSchema = z.strictObject({

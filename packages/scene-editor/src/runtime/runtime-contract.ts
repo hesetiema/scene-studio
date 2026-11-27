@@ -145,6 +145,47 @@ export interface MorphTargetInfo {
   driven: boolean;
 }
 
+/**
+ * One frame, as handed to {@link RuntimeContract.onFrame} callbacks.
+ *
+ * The same object is reused every frame — copy the numbers out if you retain
+ * them past the callback.
+ */
+export interface FrameInfo {
+  /**
+   * Seconds since the previous frame, clamped to 0.1: a backgrounded tab must
+   * not jump a host animation forward by seconds. The first frame reports `0`.
+   */
+  readonly delta: number;
+  /**
+   * Accumulated clamped `delta` since the loop started, seconds. Frozen while
+   * rendering is paused, so it is safe as an animation clock.
+   */
+  readonly elapsed: number;
+}
+
+export type FrameCallback = (info: FrameInfo) => void;
+
+/**
+ * The DTO a `custom` object's factory receives (v6): the document object with
+ * its `factory` name narrowed to a string. `params` is factory-owned and opaque
+ * to the SDK.
+ */
+export type CustomObjectDTO = SceneObjectDTO & { type: "custom"; factory: string };
+
+/**
+ * Builds the live object for one `custom` document object (v6).
+ *
+ * The result is validated by the runtime, which is why the contract types it as
+ * `unknown` — `runtime/` must not name three.js. A three host returns an
+ * `Object3D` (or `{ object, dispose }` when it owns resources to release); the
+ * `CustomObjectFactory` type exported from the `./three` entry spells that out.
+ *
+ * The document, not the factory, owns position/rotation/scale: the returned
+ * object gets the DTO's transform applied after it comes back.
+ */
+export type ObjectFactory = (dto: CustomObjectDTO) => unknown;
+
 export type RuntimeEventMap = {  "selection-change": { ids: string[] };
   "history-change": {
     canUndo: boolean;
@@ -181,6 +222,18 @@ export type RuntimeEventMap = {  "selection-change": { ids: string[] };
   "load-progress": { totalProgress: number; reason: string };
   /** The current document finished loading; the runtime is renderable. */
   load: { sceneId: string };
+  /**
+   * A requested capability fell back to a cheaper path instead of failing:
+   * `ibl` when PMREM has no WebGL context, `contact-shadow` when the renderer
+   * cannot render targets, `webgpu` when a `WebGPURenderer` silently built its
+   * WebGL2 backend. Fired at most once per capability, and only when something
+   * actually asked for it — not a substitute for `error`: the scene rendered,
+   * just not the way the host asked.
+   */
+  "capability-degraded": {
+    capability: "ibl" | "webgpu" | "contact-shadow";
+    reason: string;
+  };
   /**
    * Playback transport transitions, mirroring model-viewer's animation events.
    * Low frequency (once per clip start, wrap or end), so they are always on.
@@ -319,6 +372,36 @@ export interface RuntimeContract {
    * one frame immediately on resume.
    */
   setRenderingPaused?(paused: boolean): void;
+  /**
+   * Run `callback` once per rendered frame — after the animation mixers advance
+   * and before the draw, so mutations it makes land in the same frame.
+   *
+   * This is the only hook that turns a document into your own motion: the
+   * runtime owns the loop and exposes no scene graph, so a host cannot write a
+   * frame of its own any other way.
+   *
+   * **On-demand rendering stays on-demand.** The runtime drives
+   * `requestAnimationFrame` only while a clip plays or at least one callback is
+   * subscribed; the returned function unsubscribes, and the last unsubscribe
+   * parks the loop. An idle viewer still costs zero frames.
+   *
+   * Optional: a runtime without a frame loop omits it, and a host that needs
+   * per-frame work must then drive its own loop.
+   */
+  onFrame?(callback: FrameCallback): () => void;
+  /**
+   * Register the builder behind a `custom` document object (v6), keyed by the
+   * DTO's `factory` name. Returns an unregister function; re-registering a name
+   * replaces it.
+   *
+   * The registry is read when an object is mounted, so registering before
+   * `loadDocument()` (or before an `add` command) is what matters — objects
+   * already on screen are not rebuilt. A document naming a factory this runtime
+   * does not know fails that object loudly rather than rendering a placeholder.
+   *
+   * Optional: a runtime that cannot host foreign objects omits it.
+   */
+  registerObjectFactory?(name: string, factory: ObjectFactory): () => void;
   /**
    * Viewer framing, model-viewer style: `field-of-view="auto"` (30° landscape,
    * 45° portrait) plus `camera-orbit="auto auto auto"` (front, 15° elevation,
@@ -476,4 +559,11 @@ export interface RuntimeContract {
    * keeps KTX2 a host responsibility.
    */
   readonly renderer?: unknown;
+
+  /**
+   * Which backend actually draws. `"webgl"` also covers a `WebGPURenderer` that
+   * silently fell back to its WebGL2 backend — pair it with the
+   * `capability-degraded` event rather than guessing from the handle.
+   */
+  readonly rendererBackend?: "webgl" | "webgpu" | "unknown";
 }

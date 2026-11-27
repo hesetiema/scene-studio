@@ -2,14 +2,21 @@ import * as THREE from "three";
 import type { MaterialDTO, SceneDocument, SceneObjectDTO } from "../../core/document/schema";
 import type { AssetCache, LoadedAsset } from "../../assets/asset-cache";
 import { AssetError, AssetErrorCode } from "../../assets/asset-error";
-import type { Transform } from "../../runtime/runtime-contract";
+import { SceneEditorError, SceneErrorCode } from "../../core/events/errors";
+import type {
+  CustomObjectDTO,
+  ObjectFactory,
+  Transform,
+} from "../../runtime/runtime-contract";
 import { variantTableFor } from "../../assets/material-variants";
 import {
+  applyDtoTransform,
   applyMaterialOverride,
   createGroupObject,
   createPlaceholderObject,
   createPrimitiveObject,
   instantiateAsset,
+  tagSceneObject,
   type MaterialOverrideHandle,
 } from "./object-factory";
 import {
@@ -25,10 +32,28 @@ export interface AssetMountedInfo {
   asset: LoadedAsset;
 }
 
+/**
+ * Convenience type for host-authored factories: a `custom` object's DTO, plus
+ * the shape the store accepts back. `ObjectStoreOptions.objectFactories` takes
+ * the wider `ObjectFactory` so the runtime stays free of `three`; a function
+ * typed like this one is assignable to it.
+ */
+export type CustomObjectFactory = (
+  dto: CustomObjectDTO,
+) =>
+  | THREE.Object3D
+  | { object: THREE.Object3D; dispose?: () => void };
+
 export interface ObjectStoreOptions {
   scene: THREE.Scene;
   assetCache: AssetCache | null;
   onAssetError: (error: unknown, dto: SceneObjectDTO) => void;
+  /**
+   * Named factories for `custom` objects (v6). Looked up at mount time, so a
+   * factory registered before `load` (or before `add`) wins. A custom object
+   * whose factory is missing fails per-object instead of mounting a placeholder.
+   */
+  objectFactories?: ReadonlyMap<string, ObjectFactory>;
   /** Called after an asset root is mounted — used to register glTF clips. */
   onAssetMounted?: (info: AssetMountedInfo) => void;
   /**
@@ -257,6 +282,48 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
     if (dto.type === "group") {
       const group = createGroupObject(dto);
       register(dto, group, () => removeFromGraph(group));
+      return;
+    }
+    if (dto.type === "custom") {
+      const factory =
+        dto.factory === undefined ? undefined : options.objectFactories?.get(dto.factory);
+      if (!factory) {
+        // Loud on both paths: `load` reports this object and keeps the rest of
+        // the document, while `add` (an editor command) rejects so the command
+        // rolls back. Mounting an empty group here would look like success.
+        throw new SceneEditorError(
+          SceneErrorCode.Validation,
+          `No object factory registered for "${dto.factory ?? ""}"`,
+          { detail: { objectId: dto.id, factory: dto.factory ?? null } },
+        );
+      }
+      const result = factory(dto as CustomObjectDTO) as
+        | THREE.Object3D
+        | { object?: THREE.Object3D; dispose?: () => void }
+        | null
+        | undefined;
+      const bare = result as THREE.Object3D | null | undefined;
+      const object =
+        bare?.isObject3D === true ? bare : (result as { object?: THREE.Object3D } | null)?.object;
+      if (!object || object.isObject3D !== true) {
+        throw new SceneEditorError(
+          SceneErrorCode.Validation,
+          `Object factory "${dto.factory}" did not return an Object3D`,
+          { detail: { objectId: dto.id, factory: dto.factory } },
+        );
+      }
+      // The document owns the transform, not the factory (D3).
+      object.name = dto.name;
+      applyDtoTransform(object, dto);
+      tagSceneObject(object, dto.id);
+      const dispose =
+        bare?.isObject3D === true
+          ? undefined
+          : (result as { dispose?: () => void } | null | undefined)?.dispose;
+      register(dto, object, () => {
+        removeFromGraph(object);
+        dispose?.();
+      });
       return;
     }
     const built =

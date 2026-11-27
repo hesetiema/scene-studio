@@ -1,8 +1,8 @@
 # scene-studio
 
-可嵌入网页的 3D 场景编辑器与模型查看器。以 [`@scenio/scene-editor`](https://www.npmjs.com/package/@scenio/scene-editor) 发布。仓库当前版本为 `0.7.1`（线上版本以 `npm view @scenio/scene-editor dist-tags` 为准）。
+可嵌入网页的 3D 场景编辑器与模型查看器。以 [`@scenio/scene-editor`](https://www.npmjs.com/package/@scenio/scene-editor) 发布。仓库当前版本为 `0.8.0`（线上版本以 `npm view @scenio/scene-editor dist-tags` 为准）。
 
-**[在线试用 →](https://hesetiema.github.io/scene-studio/)** · [![Pages](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml/badge.svg)](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml) —— 加载了示例模型的工作台，以及跑在脱敏快照上的[通风感知 demo](https://hesetiema.github.io/scene-studio/vent-demo.html)。其余入口都是本地测试宿主。
+**[在线试用 →](https://hesetiema.github.io/scene-studio/)** · [示例页](https://hesetiema.github.io/scene-studio/examples.html) · [![Pages](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml/badge.svg)](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml) —— 加载了示例模型的工作台，一个[程序化示例页](https://hesetiema.github.io/scene-studio/examples.html)（八种图元、克隆子树、由 `onFrame` 驱动的自定义节点；零数据依赖，全新 clone 即可跑），以及跑在脱敏快照上的[通风感知 demo](https://hesetiema.github.io/scene-studio/vent-demo.html)。其余入口都是本地测试宿主。
 
 **文档：** 简体中文（本页） · [English](README.md) · [技术架构与基准](docs/ARCHITECTURE.md) · [包快速上手](packages/scene-editor/README.zh-CN.md) · [API 参考](packages/scene-editor/API.md)
 
@@ -101,12 +101,13 @@
 | 发布 | `pnpm test:release` | package/README/LICENSE/repository 一致性 |
 | 打包 | `pnpm test:pack` | `npm pack` → 全新消费者安装/typecheck/build |
 
-新 three minor 让 `latest` 腿变红是刻意设计的告警。Playground：`pnpm --filter @scenio/playground dev` → <http://127.0.0.1:3000>（详见 [apps/playground/README.md](apps/playground/README.md)）。首页载入模型后默认进入**查看态**，点顶栏「编辑」才展开控制面板与 gizmo；`?mode=editor` 可直接以编辑态启动。宿主侧 API 的回归面由 SDK 单测覆盖，浏览器侧 e2e 针对首页、最小接入页与性能基准页；原 `?demo=` 场景页及其两套 Playwright 用例已移除。
+新 three minor 让 `latest` 腿变红是刻意设计的告警。Playground：`pnpm --filter @scenio/playground dev` → <http://127.0.0.1:3000>（详见 [apps/playground/README.md](apps/playground/README.md)）。首页载入模型后默认进入**查看态**，点顶栏「编辑」才展开控制面板与 gizmo；`?mode=editor` 可直接以编辑态启动。宿主侧 API 的回归面由 SDK 单测覆盖，浏览器侧 e2e 针对首页、最小接入页、示例页与性能基准页；`examples.html` 不依赖任何本地数据，所以在全新 clone 上也能直接跑；原 `?demo=` 场景页及其两套 Playwright 用例已移除。
 
 ## 状态与路线图
 
-`0.7.1` alpha 已发布，即 npm 当前的 `latest`。`1.0.0` 之前 API 仍可能调整，之后遵循 semver。
+`0.8.0` alpha 在仓库内，npm 当前 `latest` 仍是 `0.7.1`。`1.0.0` 之前 API 仍可能调整，之后遵循 semver。
 
+- **`0.8.0`** — 三个扩展接缝 + 两个编辑缺口。`onFrame(cb)` 在 mixer 之后、绘制之前执行，复用播放的那个 rAF（没有订阅者就不跑）——「没有动画 clip 也要逐帧改状态」的答案。`rendererFactory` 可以返回 Promise（WebGPU），因此新增异步构造 `ThreeRuntime.create()`；被跳过的 IBL / 接触阴影 / WebGL2 回退改由 `capability-degraded` 事件上报，不再静默。schema v6 新增 `type: "custom"` 节点，内容由宿主用 `registerObjectFactory()` 注册的工厂创建。`cloneObject()` 把整棵子树复制成一步撤销。`examples.html` 用零外部资源演示以上全部。
 - **`0.7.1`** — 发版改为推 tag 后由 npm 信任发布（OIDC）自动完成：无 token、无人工 OTP，自动生成 provenance 证明。SDK 侧修复材质变体切换后的重绘、`dirty` 改为与上一次干净视图比较；BIM 加载从 SDK 外迁到 playground；另有 rig / element 内部重构。公开入口仍是三个，未变。
 - **`0.7.0`** — schema v3：真实 `parentId` 层级、`type: "primitive"`（8 种程序化几何）、对象级 `material` 覆盖、`view.lights.additional`；`addObject` / `removeObject` / `reparent` / `setMaterial` 全部可撤销，并复用加载时的 `validateHierarchy`。
 - **`0.6.0`** — 单行 glTF 预览（`src`）、自动取景、`progress`/`load` 生命周期、tone mapping / exposure、`visibility-change` 与按需开启的 `view-changing`。

@@ -4,14 +4,19 @@
 全部靠属性配置、页面不用写 JavaScript；用 `loadDocument()` 给它一份文档就是**编辑器**，带选择、gizmo 变换、
 撤销/重做和宿主驱动的保存流程。两种形态共用同一套文档模型与 runtime 契约，查看器要升级成编辑器不必重写。
 
-**状态：** 仓库内为 `0.7.1` alpha（`npm install @scenio/scene-editor@0.7.1`；线上版本以
+**状态：** 仓库内为 `0.8.0` alpha（`npm install @scenio/scene-editor@0.8.0`；线上版本以
 `npm view @scenio/scene-editor dist-tags` 为准）。
 `1.0.0` 之前 API 仍可能调整，之后遵循 semver。`three` 是需要你自己安装的 peer dependency。
 
-**从 0.6.0 升级。** 导出的名字一个都没少（对照 `index`、`./element`、`./three`：58/8/40 →
-87/14/76，全是新增）。少的是一个入口：`@scenio/scene-editor/style.css` 不再存在——包现在完全不附带
-CSS，原来依赖的少量规则请抄进宿主样式表（见[安装](#安装)）。两次发布之间在 `main` 上短暂出现过的
-`./bim` 入口从未发布，不影响 0.6.0 的使用方。
+**[在线示例 →](https://hesetiema.github.io/scene-studio/examples.html)** —— 八种图元、克隆子树，以及由
+`onFrame()` 驱动的自定义节点，全部用代码建场景，不依赖任何模型文件。[工作台](https://hesetiema.github.io/scene-studio/)
+是同一个元素外面套一层宿主 UI。
+
+**从 0.7.x 升级。** 没有删除任何导出，文档也照样能读：`loadDocument()` 会把 v1 … v6 逐级盖上版本号，
+而 v6 只是**新增**了一种节点类型。新增能力全部可选：`onFrame()`（没有动画 clip 也能逐帧执行）、
+`registerObjectFactory()` + `type: "custom"` 节点、`cloneObject()`（整棵子树一次撤销的复制）、
+`ThreeRuntime.create()`（异步渲染器，WebGPU）、以及取代三处静默回退的 `capability-degraded` 事件。
+三个公开入口不变。
 
 仓库：<https://github.com/hesetiema/scene-studio> · 问题反馈：<https://github.com/hesetiema/scene-studio/issues>
 
@@ -181,10 +186,11 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
 
 ### 文档模型
 
-场景是普通 JSON，由 zod 校验，不持久化任何 GPU 相关内容。顶层六个字段：`schemaVersion`（3）、
+场景是普通 JSON，由 zod 校验，不持久化任何 GPU 相关内容。顶层六个字段：`schemaVersion`（6）、
 `sceneId`、`revision`、`objects`、`view`。`objects` 可以是 `mesh` / `group` / `primitive`
-（8 种程序化几何），可带 `assetId`、`parentId`、部分 `material` 覆盖、`position` / `rotation` /
-`scale` 与 `metadata`。`view` 含 `camera`、`lights`（环境光 + 平行光 + 可选附加灯）与
+（8 种程序化几何）或 `custom`（工厂名 + 不透明 `params`），可带 `assetId`、`parentId`、部分
+`material` 覆盖、`position` / `rotation` / `scale` 与 `metadata`。`view` 含 `camera`、`lights`
+（环境光 + 平行光 + 可选附加灯）与
 `environment`（背景、网格、IBL 强度）。`parentId` 建立真实的 three.js 父子关系：父加载失败时子提升为根，
 成环时断开。`addObject` / `removeObject` / `reparent` / `setMaterial` 全部可撤销，并复用装载时的层级
 校验；同一对象的连续写入会合并成一步撤销。视角编辑会置脏但不进撤销栈。字段级签名见

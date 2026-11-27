@@ -3,6 +3,7 @@ import type { ContactShadowDTO, SceneObjectDTO } from "../core/document/schema";
 import { createDefaultViewState } from "../core/document/default-view";
 import type {
   EnvironmentPreset,
+  ObjectFactory,
   RuntimeEventBus,
   RuntimeEventMap,
   ToneMappingMode,
@@ -11,6 +12,7 @@ import { AssetErrorCode } from "../assets/asset-error";
 import type { AssetCache } from "../assets/asset-cache";
 import { createRenderer } from "./create-renderer";
 import type { RendererHandle } from "./renderer-handle";
+import { resolveRendererSync, type RendererFactory } from "./resolve-renderer";
 import { createPicker, type Picker } from "./picker";
 import { TONE_MAPPINGS } from "./tone-mapping";
 import {
@@ -64,6 +66,12 @@ export interface AssemblyHooks {
   documentObjects: () => readonly SceneObjectDTO[];
   selectedObject: () => THREE.Object3D | null;
   selectedId: () => string | undefined;
+  /**
+   * Report that a requested capability fell back to a cheaper path. Buffered by
+   * the runtime while it is still constructing, so a host that subscribes right
+   * after `new ThreeRuntime()` still sees it.
+   */
+  emitCapabilityDegraded: (payload: RuntimeEventMap["capability-degraded"]) => void;
 }
 
 /**
@@ -75,13 +83,20 @@ export interface AssemblyHooks {
  */
 export interface AssemblyOptions {
   canvas: HTMLCanvasElement;
-  rendererFactory?: (canvas: HTMLCanvasElement) => RendererHandle;
+  /**
+   * Pre-built handle, already awaited by `ThreeRuntime.create()`. Wins over
+   * `rendererFactory`, which the runtime also passes through typedef-wise.
+   */
+  renderer?: RendererHandle;
+  rendererFactory?: RendererFactory;
   orbitControlsFactory?: (
     camera: THREE.Camera,
     domElement: HTMLElement,
   ) => OrbitControlsLike | null;
   transformControlsFactory?: (camera: THREE.Camera, domElement: HTMLElement) => GizmoControls;
   assetCache?: AssetCache;
+  /** Named factories for `custom` document objects (v6). */
+  objectFactories?: ReadonlyMap<string, ObjectFactory>;
   instancing?: boolean;
   resources?: SharedResourcePool;
   resolveAsset?: (assetId: string) => Promise<string>;
@@ -156,8 +171,9 @@ export function createRigSet(context: AssemblyContext): RigSet {
 
   const lighting = createLightingRig(scene, initial.lights);
 
-  const rendererFactory = options.rendererFactory ?? createRenderer;
-  const renderer = rendererFactory(canvas);
+  const renderer =
+    options.renderer ??
+    resolveRendererSync(options.rendererFactory ?? createRenderer, canvas);
   // Only touch the renderer when the host asked for a display mode; a
   // pre-configured rendererFactory must keep its own tone mapping.
   if (options.toneMapping !== undefined && renderer.toneMapping !== undefined) {
@@ -202,6 +218,8 @@ export function createRigSet(context: AssemblyContext): RigSet {
     ...(options.resolveAsset ? { resolveAsset: options.resolveAsset } : {}),
     onHdrError: (error, source) => emitEnvironmentError(error, source),
     onSkyboxError: (error, source) => emitEnvironmentError(error, source),
+    onIblUnavailable: (reason) =>
+      hooks.emitCapabilityDegraded({ capability: "ibl", reason }),
   });
 
   const dom = (renderer as { domElement?: HTMLElement }).domElement ?? canvas;
@@ -271,6 +289,9 @@ export function createRigSet(context: AssemblyContext): RigSet {
     assetCache: options.assetCache ?? null,
     batcher,
     resources,
+    ...(options.objectFactories === undefined
+      ? {}
+      : { objectFactories: options.objectFactories }),
     onAssetError: (error, dto) => emitAssetError(error, dto),
     onAssetMounted: ({ objectId, object, asset }) => {
       animation.register(objectId, object, asset.animations ?? []);
@@ -306,6 +327,8 @@ export function createRigSet(context: AssemblyContext): RigSet {
     // Animated content can leave its resting bounds, so the shadow volume has
     // to cover more than the box it was fitted to.
     animated: () => animation.list().length > 0,
+    onUnavailable: (reason) =>
+      hooks.emitCapabilityDegraded({ capability: "contact-shadow", reason }),
   });
   contactShadow.applyView(contactShadowView, objects.bounds());
 

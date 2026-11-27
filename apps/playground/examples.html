@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>scene-editor · examples</title>
+    <!--
+      Self-contained page: every demo builds its document in TypeScript, so it
+      runs on a fresh clone (and on the public site) where `public/data/` is
+      absent. That is the whole point — `minimal.html` proves the API works,
+      this page shows what the document model can express.
+    -->
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        background: #0b0f19;
+        color: #e6e8ee;
+        font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 12px;
+        padding: 10px 12px;
+        border-bottom: 1px solid #1c2333;
+      }
+      header h1 {
+        margin: 0 8px 0 0;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: #9cc0ff;
+      }
+      header .crumb {
+        color: #8f9bb3;
+        text-decoration: none;
+      }
+      header .crumb:hover {
+        color: #cbd5e6;
+        text-decoration: underline;
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      button {
+        background: #141b2b;
+        color: inherit;
+        border: 1px solid #26314a;
+        border-radius: 6px;
+        padding: 4px 10px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: #1c2537;
+      }
+      button[aria-pressed="true"] {
+        border-color: #4f8ef7;
+        color: #9cc0ff;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      #stage {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+      }
+      #viewport {
+        flex: 1;
+        min-width: 0;
+      }
+      aside {
+        width: 320px;
+        border-left: 1px solid #1c2333;
+        padding: 10px 12px;
+        overflow: auto;
+      }
+      aside h2 {
+        margin: 0 0 6px;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #8f9bb3;
+      }
+      aside p {
+        margin: 0 0 10px;
+        color: #b7c0d3;
+      }
+      aside code {
+        color: #9cc0ff;
+      }
+      #status {
+        padding: 6px 12px;
+        border-top: 1px solid #1c2333;
+        color: #8f9bb3;
+      }
+      #log {
+        height: 140px;
+        overflow: auto;
+        padding: 6px 12px;
+        border-top: 1px solid #1c2333;
+        color: #6f7b93;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>scene-editor · examples</h1>
+      <a class="crumb" href="./index.html" title="回到工作台（studio）">← 工作台</a>
+      <nav id="tabs"></nav>
+      <span style="flex: 1"></span>
+      <button id="undo" disabled>撤销</button>
+      <button id="redo" disabled>重做</button>
+      <button id="clone" disabled>克隆选中</button>
+      <button id="save" disabled>保存</button>
+    </header>
+
+    <div id="stage">
+      <scene-editor id="viewport"></scene-editor>
+      <aside>
+        <h2 id="demo-title">—</h2>
+        <p id="demo-desc"></p>
+        <h2>文档</h2>
+        <p id="doc-summary">—</p>
+        <h2>运行时</h2>
+        <p id="runtime-summary">—</p>
+      </aside>
+    </div>
+
+    <div id="status">初始化中…</div>
+    <div id="log"></div>
+
+    <script type="module" src="/src/examples/main.ts"></script>
+  </body>
+</html>

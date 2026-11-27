@@ -15,4 +15,18 @@ export interface RendererHandle {
    */
   toneMapping?: number;
   toneMappingExposure?: number;
+  /** Set on a real `WebGLRenderer`; the capability gates key off it. */
+  isWebGLRenderer?: boolean;
+  /**
+   * `WebGPURenderer` exposes `backend`. `isWebGPUBackend === false` means the
+   * device was unavailable and three silently built its WebGL2 backend — the
+   * one degradation a host cannot otherwise observe.
+   */
+  backend?: { isWebGPUBackend?: boolean };
+  /**
+   * `WebGPURenderer.init()` must resolve before the first render; it is
+   * idempotent, so `ThreeRuntime.create()` can call it without knowing whether
+   * the host already did.
+   */
+  init?(): Promise<void>;
 }

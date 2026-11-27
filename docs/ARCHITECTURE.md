@@ -51,11 +51,11 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 | 层 | 目录 | 规模 |
 |---|---|---|
-| core | `src/core/`（schema、迁移、层级、命令、历史） | 1 146 行 |
-| runtime 契约 | `src/runtime/`（facade、controller、selection、plugin、FakeRuntime） | 2 133 行 |
-| element | `src/element/`（element 2 042 行 + slot-chrome 629 + viewer-attributes 573 + attribute-math 108） | 3 465 行 |
-| three | `src/three/`（`three-runtime.ts` 1 361 行 + `assembly.ts` 装配 + `viewer/` 20 个单职责模块 + `viewer/instancing/` 三个合批部件） | 7 611 行 |
-| assets | `src/assets/`（cache、loader、variants、解码器懒装配） | 1 249 行 |
+| core | `src/core/`（schema、迁移、层级、命令、历史） | 1 313 行 |
+| runtime 契约 | `src/runtime/`（facade、controller、selection、plugin、FakeRuntime） | 2 429 行 |
+| element | `src/element/`（element 2 095 行 + slot-chrome 629 + viewer-attributes 573 + attribute-math 108） | 3 521 行 |
+| three | `src/three/`（`three-runtime.ts` 1 498 行 + `assembly.ts` 装配 + `viewer/` 21 个单职责模块 + `viewer/instancing/` 三个合批部件） | 8 097 行 |
+| assets | `src/assets/`（cache、loader、variants、解码器懒装配） | 1 273 行 |
 
 ---
 
@@ -65,7 +65,7 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 |---|---|---|---|
 | 1 | **`RuntimeContract` 是唯一渲染接缝** | 单测用 `FakeRuntime`（零 GPU）、宿主可换 WebGPU 或自研渲染；core 不 import three | 契约要手工维护，新增能力只允许「可选成员」 |
 | 2 | **文档与显示态严格分离** | `view` 持久化（相机/灯光/环境），`tone-mapping`/`exposure`/阴影/属性一律不写文档 | 宿主需理解两套通道；换来「改个曝光不会把场景标脏」 |
-| 3 | **查看器能力只加在元素属性 + 可选契约方法** | `view` schema 到现在仍是 v3，没为对标 model-viewer 动过一次文档格式 | 能力清单靠属性表管理 |
+| 3 | **查看器能力只加在元素属性 + 可选契约方法** | 文档 schema 从 v3 走到 v6，每一次都只是加可选字段或新节点类型，从没为对标 model-viewer 改动既有字段 | 能力清单靠属性表管理 |
 | 4 | **宿主拥有传输** | SDK 不发请求：`save-request` → 宿主 PUT → `markSaved(revision)`；冲突给结构化三份文档 | 冲突 UX 由宿主决定，SDK 不自动合并 |
 | 5 | **命令 + `mergeWith`** | 拖滑块一分钟只占一步撤销，`from` 是手势前的值 | 需要每个写命令实现合并判定 |
 | 6 | **按需渲染 + 三个互斥的相机占用者** | 只在需要时出帧（阻尼收敛、转台、位姿缓动）；离屏/隐藏标签页停画，恢复补一帧 | 状态机比"永远 rAF"复杂，见 `camera-rig.ts` |
@@ -84,6 +84,9 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 | 19 | **光照预设是数据，不是行为** | `LIGHTING_PRESETS` 按文档 `view.lights` 的形状导出四套参考布光；应用路径仍是宿主的 `setViewState`（预设因此和其他灯光编辑一样持久化）。有自己审美的宿主定义同形状的表，包不提供注册机制 | 参考值而非真理：预设表不进撤销栈、不进 schema，纯粹省掉「每个宿主抄一遍 4 行光参数」 |
 | 20 | **首页「先查看、再编辑」是宿主的决定，不是 SDK 的第二套模式** | 宿主文档本来推导 `mode="editor"`，playground 在元素升级前把 `mode` 钉成 `viewer`，让首个 runtime 就以 `interactive: false` 建出来；顶栏开关只写 `el.mode` + `body[data-studio-mode]`，`mode.css` 负责收起控制面板 / 状态栏 / 保存。e2e 与视觉夹具用 `?mode=editor` 显式保留编辑态 | 隐藏面板会改变视口宽高比，SDK 的 `resize()` 只更新 `camera.aspect` 不重新取景；宽模型在切入编辑时可能略被裁切，按 `F` 重新取景即可。切换不写文档、不进撤销栈 |
 | 21 | **`?demo=` 场景体系整体移除，回归回到单测 + 主页面 e2e** | hub 索引与六个能力场景、`src/scenarios/`（router + 场景模块 + markup 片段）、`demo.css` 以及 25 个 e2e 用例全部删除；`minimal.html` 只保留同步执行的最小接入示例，裸页不再携带场景片段字符串（入口此后仍会增长：`vent-demo.html` 是 BIM 双视图，`embed.html` 是纯声明式嵌入，见 `apps/playground/README.md`） | 宿主契约面（headless facade、多选命令、迁移/校验、`assetResolver` 信任边界、声明式属性与 hotspot）改由 SDK 单测覆盖，浏览器侧只留首页 / minimal / perf 的 e2e；声明式属性当时因此失去真实浏览器里的端到端断言，2026-11 由 `e2e/embed.spec.ts`（属性 → 运行时、progress→load→poster 顺序、viewer 不选中、hotspot 回路）补回 |
+| 22 | **逐帧扩展点是可选契约方法，并与按需渲染共用同一个 rAF** | 宿主动画（自研 shader 的时间 uniform、相机运镜、粒子）过去只能自己开一个 rAF 抢帧，与 SDK 的阻尼/缓动/动画互相踩，`render()` 又不在契约上。`onFrame(cb)` 插在 mixer 之后、draw 之前，所以一帧只画一次、clip 与宿主运动同帧 | `frame-loop.ts` 成为**唯一** rAF 所有者，`shouldRun()` = 有 clip 在播或有订阅者，最后一个退订就停车；帧循环复用同一个 `{ delta, elapsed }` 对象（回调不许留引用），无 rAF 环境（node 单测）直接不排 |
+| 23 | **渲染器可以异步构造，降级必须说话** | `rendererFactory` 返回 Promise 时只能用 `await ThreeRuntime.create(options)`：先 `init()` 再进构造，否则 WebGPU 这类必须先 `await` 的渲染器只能让宿主自己猜时序。`rendererBackend` 说清谁在画，`capability-degraded`（`ibl` / `webgpu` / `contact-shadow`，每个能力最多一次）替掉过去的三处静默跳过 | 多一个静态工厂方法 + 一个事件；元素的 `runtimeFactory` 仍必须同步，要 WebGPU 就在工厂里先 await 再返回；降级事件不是 `error` 的替代——场景确实画出来了，只是少了一部分 |
+| 24 | **`custom` 节点：文档只存工厂名与参数，内容由宿主造** | 紧 schema 不可能像 r3f 的 `extend()` 那样容纳任意 three 类；与其把 schema 长成 three 的镜像，不如留一个受控出口：`type: "custom"` + `factory` + `params`（opaque），`registerObjectFactory(name, factory)` 在 mount 时查表。schema 因此仍是可校验、可迁移、可导出的 | 缺工厂是**响亮失败**：`loadDocument` 逐对象报 error 并继续装载其余对象，`addObject` 直接 reject——不画占位体。代价是 `params` 不进校验层（工厂自己判断）、custom 对象不参与合批（指纹不认识它）、导出的 glTF 是工厂当时的样子而非文档可重建的东西 |
 
 
 ---
@@ -166,8 +169,8 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 | 层 | 数量 | 耗时 |
 |---|---|---|
-| 单元测试（vitest） | **463 通过 / 40 文件**（用户可见契约；内部 rig / controller 用例已精简） | 21.9 s |
-| e2e（Playwright：critical / viewer / embed / decoders / visual / perf） | 12 用例 / 6 个 spec（`playwright test --list` 实测；原 25 个 `?demo=` 场景用例与 playground 面板细节用例已移除，visual / perf 为独立项目） | CI 三个 job |
+| 单元测试（vitest） | **513 通过 / 47 文件**（用户可见契约；内部 rig / controller 用例已精简） | ≈73 s |
+| e2e（Playwright：critical / decoders / embed / examples / variants / viewer / visual / perf） | 16 用例 / 8 个 spec（`playwright test --list` 实测；原 25 个 `?demo=` 场景用例与 playground 面板细节用例已移除，visual / perf 为独立项目） | CI 三个 job |
 | 视觉基线 | 4 张 canvas-only 截图 | SwiftShader |
 | 性能门禁 | 本地 p95 ≤ 40 ms、首帧 ≤ 3 s（设计目标 2 s，见 5.2 末段）；CI（SwiftShader）≤ 500 ms / ≤ 15 s，unload-zero 精确断言 | — |
 
@@ -175,7 +178,7 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 ```bash
 pnpm install && pnpm build
-pnpm test                 # 380 单测
+pnpm test                 # 513 单测
 pnpm test:perf            # 1k 对象：首帧、p95、draw calls、unload-zero
 pnpm test:e2e:visual      # 视觉回归（需 Playwright 浏览器）
 # 手工：pnpm --filter @scenio/playground dev → http://127.0.0.1:3000/perf.html?objects=5000

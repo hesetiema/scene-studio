@@ -1,7 +1,30 @@
 # TODOS
 
-仓库内为 `0.7.1`；线上 `latest` 以 `npm view @scenio/scene-editor dist-tags` 为准（0.7.1 已于 2026-11-15 由 OIDC 信任发布全自动发出，无 token、无人工 OTP）。
+仓库内为 `0.8.0`（未发布）；线上 `latest` 以 `npm view @scenio/scene-editor dist-tags` 为准（0.7.1 已于 2026-11-15 由 OIDC 信任发布全自动发出，无 token、无人工 OTP）。
 架构与基准见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 〇、已完成（`0.8.0`，未发布）
+
+> 这一轮是对照 r3f / TresJS 找出的三处架构短板 + 两个真实缺口；公开入口仍是三个，未删任何导出。
+> 结账：单测 **513 用例 / 47 文件** 全绿，e2e 新增 `examples.spec.ts`（3 条），
+> `test:boundaries` = 83 文件 / 278 边 / 0 循环，`test:release`、`test:pack` 均通过。
+
+- **逐帧扩展点 `onFrame`**：`RuntimeContract.onFrame?(cb)` 收在 mixer 之后、draw 之前；唯一 rAF 所有者抽成
+  `src/three/viewer/frame-loop.ts`，`shouldRun()` = clip 在播**或**有订阅者 —— 订阅者清零就停，按需渲染不变。
+  首个 delta 归零（暂停后不补一大帧），delta 夹在 0.1s，复用同一个 `{delta, elapsed}` 对象不制造 GC 抖动。
+  宿主侧 `<scene-editor>` 与 headless facade 都转发；`FakeRuntime.advanceFrame()` 让 node 环境可确定驱动。
+- **可异步构造的渲染器 + 明确的降级**：`rendererFactory` 可返回 Promise（WebGPU 必须 `await renderer.init()`），
+  这时只能走新增的 `ThreeRuntime.create(options)`；同步路径拿到 Promise 会抛 `RenderInitFailed` 并指出正确写法。
+  新增 `rendererBackend` 与 `capability-degraded` 事件（`ibl` / `webgpu` / `contact-shadow`，每个能力最多一次），
+  取代此前三处「悄悄跳过」（PMREM 需要 WebGL、接触阴影需要 WebGL、WebGPU 静默回退 WebGL2）。
+- **`type:"custom"` 节点 + `registerObjectFactory`**：文档 schema **v6**（v5→v6 只加节点类型与可选 `factory`/`params`），
+  工厂按名注册、mount 时查表；缺工厂是**响亮失败**（`loadDocument` 逐对象报 `error` 继续，`addObject` reject），
+  不再画占位体。`custom` 的 params 不进校验层、不参与合批、导出即工厂当时的样子。
+- **`cloneObject(id, { offset })`**：整个子树深拷贝、fresh id、父子关系重映射、克隆根落在原对象旁边；
+  root-first 挂载（子节点早挂会被提升为根），中途失败回滚已挂载对象，整次克隆是**一步撤销**。
+- **`examples.html`**：三条 tab（八种图元 / 层级子树克隆 / custom + onFrame），全部由 TS 程序化建文档，
+  全新 clone 无需 `public/data` 即可跑；同时验证 `capability-degraded`、`save-request` 循环与 `document-dirty`，
+  由 `e2e/examples.spec.ts` 守护，并随 pages 构建发布。
 
 ## 一、已完成（`0.7.0`）
 
@@ -159,11 +182,10 @@
 
 ## 四、编辑能力缺口
 
-已具备（schema v3）：真实 `parentId` 层级（group 会被挂载，父失败子提升为根，成环断开）、`type:"primitive"` 八种程序化几何、对象级 `material` 覆盖（按实例 clone）、`view.lights.additional` 四种附加灯；`addObject` / `removeObject` / `reparent` / `setMaterial` 全部可撤销，并复用加载时的 `validateHierarchy`。
+已具备：真实 `parentId` 层级（group 会被挂载，父失败子提升为根，成环断开）、`type:"primitive"` 八种程序化几何、对象级 `material` 覆盖（按实例 clone）、`view.lights.additional` 四种附加灯、`type:"custom"` 节点 + `registerObjectFactory`（2026-11，schema v6）；`addObject` / `removeObject` / `reparent` / `setMaterial` / `cloneObject` 全部可撤销，并复用加载时的 `validateHierarchy`。
 
 仍未排期：
 
-- 对象复制 / 克隆命令（studio 用 `addObject` + 复制 DTO 在宿主侧做，SDK 没有 `cloneObject`）。
 - 多对象批量变换命令。
 - 把「默认相机 / morph 预设」持久化进文档（当前只在元素属性层，`view` schema 不需要改动就不该动）。
 

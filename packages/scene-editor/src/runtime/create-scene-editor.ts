@@ -5,12 +5,14 @@ import type {
   SceneObjectDTO,
   ViewState,
 } from "../core/document/schema";
-import { EditorController } from "./editor-controller";
+import { EditorController, type CloneObjectOptions } from "./editor-controller";
 import type { Command } from "../core/history/command-history";
 import { PluginHost, type PluginHostEditor } from "./plugin-host";
 import { handleEditorKeyCommand, type KeyboardLike } from "./keyboard";
-import type { RuntimeContract, Transform } from "./runtime-contract";
+import type { FrameCallback, ObjectFactory, RuntimeContract, Transform } from "./runtime-contract";
 import type { SceneEditorPlugin } from "../plugins/plugin";
+
+export type { CloneObjectOptions } from "./editor-controller";
 
 /** Facade event map — element event names carried over one-for-one (no DOM). */
 export type SceneEditorEventMap = {
@@ -86,6 +88,15 @@ export type SceneEditorEventMap = {
   /** A one-shot clip (`pause-at-end`) reached its last frame. */
   finished: { objectId: string; name: string };
   /**
+   * A requested rendering capability fell back to a cheaper path — no IBL, no
+   * contact shadow, or WebGPU quietly on its WebGL2 backend. At most once per
+   * capability; the scene still rendered, so this is not an `error`.
+   */
+  "capability-degraded": {
+    capability: "ibl" | "webgpu" | "contact-shadow";
+    reason: string;
+  };
+  /**
    * Element-only: the `<scene-editor>` host entered or left the viewport.
    * The headless facade owns no DOM, so `editor.on("visibility-change")` never
    * fires — listen on the element instead.
@@ -143,6 +154,13 @@ export interface SceneEditor {
   removeObject(id: string): void;
   reparent(id: string, parentId: string | undefined): void;
   setMaterial(id: string, material: MaterialDTO | undefined): void;
+  /**
+   * Duplicate `id` and its whole subtree as one undoable step, placed directly
+   * after the original. Returns the clone's root id (fresh); `offset` shifts
+   * only that root, so the copied subtree follows. Async for the same reason as
+   * `addObject`: nothing enters the document before it exists in the scene.
+   */
+  cloneObject(id: string, options?: CloneObjectOptions): Promise<string>;
 
   /** First-class entry for host-defined undoable actions (compare: PC history.add). */
   executeCommand(command: Command): void;
@@ -150,6 +168,22 @@ export interface SceneEditor {
   redo(): boolean;
 
   requestSave(): void;
+
+  /**
+   * Run `callback` once per rendered frame — after the mixers advance, before
+   * the draw (see `RuntimeContract.onFrame`). Returns the unsubscribe function;
+   * the last unsubscribe parks the loop again, so an idle editor costs no
+   * frames.
+   */
+  onFrame(callback: FrameCallback): () => void;
+
+  /**
+   * Register the builder behind a `custom` document object (see
+   * `RuntimeContract.registerObjectFactory`). Throws when the runtime cannot
+   * host foreign objects, so a host learns at registration time instead of at
+   * load time.
+   */
+  registerObjectFactory(name: string, factory: ObjectFactory): () => void;
 
   /** Current runtime viewport view (live truth; the document is the last recorded one, D22). */
   getViewState(): ViewState;
@@ -235,6 +269,11 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
     });
     this.runtime.events.on("finished", (payload) => {
       this.#emit("finished", payload);
+    });
+    // What the GPU path could not provide. Not an error: the scene rendered,
+    // just not the way the host asked, and a support ticket needs the reason.
+    this.runtime.events.on("capability-degraded", (payload) => {
+      this.#emit("capability-degraded", payload);
     });
     // Runtime failures (asset resolve/load, render) are one error channel for
     // hosts — the element docs promise `error` is the reliable surface (D6).
@@ -348,6 +387,16 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
     this.#controller.setMaterial(id, material);
   }
 
+  async cloneObject(id: string, options: CloneObjectOptions = {}): Promise<string> {
+    this.#assertLive();
+    try {
+      return await this.#controller.cloneObject(id, options);
+    } catch (err) {
+      this.#emitError(err);
+      throw err;
+    }
+  }
+
   executeCommand(command: Command): void {
     this.#assertLive();
     this.#controller.executeCommand(command);
@@ -373,11 +422,32 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
     });
   }
 
+  onFrame(callback: FrameCallback): () => void {
+    this.#assertLive();
+    if (!this.runtime.onFrame) {
+      throw new SceneEditorError(
+        SceneErrorCode.Lifecycle,
+        "Runtime does not support per-frame callbacks (onFrame)",
+      );
+    }
+    return this.runtime.onFrame(callback);
+  }
+
+  registerObjectFactory(name: string, factory: ObjectFactory): () => void {
+    this.#assertLive();
+    if (!this.runtime.registerObjectFactory) {
+      throw new SceneEditorError(
+        SceneErrorCode.Lifecycle,
+        "Runtime does not support custom object factories (registerObjectFactory)",
+      );
+    }
+    return this.runtime.registerObjectFactory(name, factory);
+  }
+
   getViewState(): ViewState {
     this.#assertLive();
     return this.#controller.getViewState();
   }
-
   setViewState(view: ViewState): void {
     this.#assertLive();
     const previousEnvironment =

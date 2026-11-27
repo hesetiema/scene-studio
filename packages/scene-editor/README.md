@@ -6,15 +6,20 @@ JavaScript; give it a document with `loadDocument()` and it is an **editor** wit
 transform gizmos, undo/redo and a host-owned save flow. Both share one document model and one
 runtime contract, so a viewer can grow into an editor without a rewrite.
 
-**Status:** `0.7.1` alpha (`npm install @scenio/scene-editor@0.7.1`); run `npm view @scenio/scene-editor
+**Status:** `0.8.0` alpha (`npm install @scenio/scene-editor@0.8.0`); run `npm view @scenio/scene-editor
 dist-tags` for what is live. The API may still adjust before `1.0.0`; after that, semver applies.
 `three` is a peer dependency you install yourself.
 
-**Upgrading from 0.6.0.** Every exported name survives (compare `index`, `./element`, `./three`: 58/8/40
-→ 87/14/76, all additive). One entry does not: `@scenio/scene-editor/style.css` is gone, because the
-package now ships no CSS at all — copy the handful of rules you relied on into your own stylesheet
-(see [Install](#install)). The `./bim` entry that existed on `main` between the two releases was never
-published, so nothing there affects you.
+**[Live examples →](https://hesetiema.github.io/scene-studio/examples.html)** — eight primitives, a cloned
+subtree and a custom node driven by `onFrame()`, built entirely in code so the page needs no model files.
+The [studio](https://hesetiema.github.io/scene-studio/) is the same element with a host UI around it.
+
+**Upgrading from 0.7.x.** Nothing was removed and the document schema still loads: `loadDocument()`
+migrates v1 … v6 by stamping the version, and v6 only *adds* a node type. New surface, all optional:
+`onFrame()` (per-frame callbacks without a clip), `registerObjectFactory()` + `type: "custom"` nodes,
+`cloneObject()` (subtree copy as one undo step), `ThreeRuntime.create()` for an async renderer
+(WebGPU), and the `capability-degraded` event that replaces three silent fallbacks. Every exported
+name from 0.7.x survives; the three entries are unchanged.
 
 Repository: <https://github.com/hesetiema/scene-studio> · Issues: <https://github.com/hesetiema/scene-studio/issues>
 
@@ -193,8 +198,9 @@ Persist on `view-change`; `view-changing` is for live consumers (remote camera s
 ### Document model
 
 A scene is plain JSON validated with zod; nothing GPU-specific is persisted. The six top-level fields
-are `schemaVersion` (3), `sceneId`, `revision`, `objects`, `view` (and nothing else). `objects` may
-be `mesh`, `group` or `primitive` (eight procedural shapes), carry `assetId`, `parentId`, a partial
+are `schemaVersion` (6), `sceneId`, `revision`, `objects`, `view` (and nothing else). `objects` may
+be `mesh`, `group`, `primitive` (eight procedural shapes) or `custom` (a registered factory name plus
+opaque `params`), carry `assetId`, `parentId`, a partial
 `material` override, `position` / `rotation` / `scale` and `metadata`. `view` holds `camera`,
 `lights` (ambient + directional + optional additional lights) and `environment` (background, grid,
 IBL intensity). `parentId` builds real three.js parenting — a child with a missing parent is promoted

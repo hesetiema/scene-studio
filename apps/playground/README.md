@@ -93,8 +93,9 @@ fixture for no structural gain; the entry module is one line inside each page's 
 |---|---|
 | `minimal.html` + `src/minimal/main.ts` | Smallest end-to-end integration (element + load + save loop), run synchronously on the bare URL. Also the neutral host `decoders.spec.ts` / `viewer-mode.spec.ts` probe — the studio would not do, it registers a runtime with an asset cache |
 | `embed.html` + `src/embed/main.ts` | The declarative surface, and nothing else: a single `<scene-editor src=… camera-orbit=… field-of-view=…>` tag with `poster` / `progress-bar` / `error` slots, plus a click-to-hotspot pass (`positionAndNormalFromPoint` → `slot="hotspot-*"` → `updateHotspot`). No panel, no document code — it exists to prove the embed story is three attributes deep |
+| `examples.html` + `src/examples/main.ts` | The public demo, and the only page that works on a fresh clone: every demo builds its document in TypeScript, so it needs none of the gitignored `public/data/`. Three tabs prove the document model end-to-end — eight `primitive` kinds, a real parent/child tree for `cloneObject`, and a `type: "custom"` node whose content comes from `registerObjectFactory` plus an `onFrame` tick. Also exercises `capability-degraded`, the host-side save loop and `document-dirty`. Guarded by `e2e/examples.spec.ts` (including "the frame counter parks when the last subscriber leaves") |
 | `perf.html` + `src/perf/main.ts` | The CI instrument: `?objects=5000&instancing=0` unbatched control, two-phase handshake (`ready` → metrics → `finish`) driven by `pnpm test:perf`. The report also carries a close-up pass (chunked batching still culls) and the shared-resource pool size (`sharedResources` / `sharedGeo`+`sharedMat`), which keeps 5 000 placeholders at ~11 MB of heap instead of ~26 MB. Not an example — it is not on `demos.html` |
-| `demos.html` + `public/demos/*.jpg` | The entry page, split by intent rather than by file: **示例** (studio + vent demo, with screenshots) and **接入参考** (embed / minimal — linked by source file first, page second, because their value is the code, not the picture). Only the two 示例 carry thumbnails. Pure navigation — no JS, no shared modules, and no change to the five pages themselves (each keeps its own URL, so the e2e fixtures and the perf/visual baselines are unaffected). Re-shoot with `node apps/playground/scripts/capture-demo-thumbs.mjs` while the dev server runs. **Local only**: the Pages build emits `index.html` + `vent-demo.html` and hides this page's link from the welcome screen |
+| `demos.html` + `public/demos/*.jpg` | The entry page, split by intent rather than by file: **示例** (studio + vent demo, with screenshots) and **接入参考** (embed / minimal — linked by source file first, page second, because their value is the code, not the picture). Only the 示例 carry thumbnails. Pure navigation — no JS, no shared modules, and no change to the other pages themselves (each keeps its own URL, so the e2e fixtures and the perf/visual baselines are unaffected). Re-shoot with `node apps/playground/scripts/capture-demo-thumbs.mjs` while the dev server runs. **Local only**: the Pages build emits `index.html` + `vent-demo.html` + `examples.html` and hides this page's link from the welcome screen |
 
 ## Viewer-first workflow
 
@@ -119,32 +120,35 @@ to 编辑 restores the panels, footer, save/undo/redo and the transform gizmo.
 
 ## Regression surface
 
-`vite.config.ts` has six HTML entries (`index.html`, `embed.html`, `perf.html`,
+`vite.config.ts` has seven HTML entries (`index.html`, `examples.html`, `embed.html`, `perf.html`,
 `minimal.html`, `vent-demo.html`, plus the `demos.html` index). SDK-level coverage lives in
 `packages/scene-editor/test/`;
 browser-level regression lives in `e2e/*.spec.ts` against the studio, the
-minimal page, the embed page and the perf bench. The former `?demo=` scenario pages and their
-Playwright suites (`sdk-coverage.spec.ts` / `demos-adversarial.spec.ts`) have
+minimal page, the examples page, the embed page and the perf bench. The former `?demo=` scenario pages
+and their Playwright suites (`sdk-coverage.spec.ts` / `demos-adversarial.spec.ts`) have
 been removed — the SDK surfaces they exercised are covered by unit tests.
-`demos.html` is deliberately a link list, not a router: the five pages stay separate documents
+`demos.html` is deliberately a link list, not a router: the pages stay separate documents
 because they share nothing but the SDK, and collapsing them into one SPA would put the
 perf/unload measurements and the URL-addressed e2e fixtures at risk. It also does not present
-them as five equal examples — `embed` and `minimal` are integration references (the page is just
+them as equal examples — `embed` and `minimal` are integration references (the page is just
 the proof that the code runs), so they get no screenshot and their rows link the source file
 before the URL. `perf` is not listed there at all; this file is its only user-facing entry point.
 
 ### Two build surfaces
 
-`vite build` emits all six entries. That is the surface CI and the e2e/perf suites drive, so
+`vite build` emits all seven entries. That is the surface CI and the e2e/perf suites drive, so
 every page has to stay buildable — `minimal.html` is the neutral host `decoders.spec.ts` and
 `viewer-mode.spec.ts` need, `perf.html` is the driver `perf.spec.ts` measures, `embed.html` is
-what `embed.spec.ts` holds the declarative surface against.
+what `embed.spec.ts` holds the declarative surface against, and `examples.html` is what
+`examples.spec.ts` holds the document model (and `onFrame` parking) against.
 
 `vite build --mode pages` (`pnpm --filter @scenio/playground build:pages`) emits the public
-GitHub Pages site: `index.html` and `vent-demo.html`. The other four do not answer a stranger's
-first question — `perf` is an instrument, `minimal` / `embed` are integration references whose
-value is their source file, and `demos` is a local index. Removing them from the repo would
-remove test hosts; removing them from this surface only removes noise.
+GitHub Pages site: `index.html`, `vent-demo.html` and `examples.html`. Those are the three that
+answer a stranger's question — what the viewer looks like, what a real building looks like, and
+what the document model can express. The other four stay out: `perf` is an instrument, `minimal` /
+`embed` are integration references whose value is their source file, and `demos` is a local index.
+Removing them from the repo would remove test hosts; removing them from this surface only removes
+noise.
 
 `vent-demo.html` needs a data snapshot, and the live one is gitignored because it names a real
 project. So the pages build serves `demo-data/` instead (see below), and the workflow refuses to
@@ -163,12 +167,14 @@ Two things the pages build has to handle, both because project pages are served 
   `bim/**` either way. The first two are gitignored *because* they contain real project
   identifiers, and a local build should not quietly publish whatever is on disk. `main.ts` also
   sets `data-surface="public"`, which hides the welcome-screen links to pages this build does
-  not emit.
+  not emit — `examples.html` is deliberately *not* marked `local-link`, because it is one of the
+  three published pages and is the only entry that needs no data.
 
 ```bash
 pnpm --filter @scenio/playground dev
-# http://127.0.0.1:3000/demos.html                 demo index (all six entries)
+# http://127.0.0.1:3000/demos.html                 demo index (all seven entries)
 # http://127.0.0.1:3000/                           studio (viewer-first) — the published page
+# http://127.0.0.1:3000/examples.html              programmatic examples — also published
 # http://127.0.0.1:3000/embed.html                 三行集成 / declarative embed
 # http://127.0.0.1:3000/minimal.html               smallest host integration
 # http://127.0.0.1:3000/perf.html?objects=5000     performance bench

@@ -1,9 +1,10 @@
 name: Pages
 
-# Publishes the playground's public surface to GitHub Pages: the studio and the
-# vent demo (`vite build --mode pages`). perf / minimal / embed / demos stay in
-# the repo for CI and local use, but they are not what a stranger should land on
-# -- see the comment above the input map in apps/playground/vite.config.ts.
+# Publishes the playground's public surface to GitHub Pages: the studio, the
+# examples page and the vent demo (`vite build --mode pages`). perf / minimal /
+# embed / demos stay in the repo for CI and local use, but they are not what a
+# stranger should land on -- see the comment above the input map in
+# apps/playground/vite.config.ts.
 #
 # The vent demo needs a snapshot, and the live one is gitignored because it names
 # a real project: the pages build swaps in `apps/playground/demo-data/`, which is
@@ -46,13 +47,13 @@ jobs:
       # Cheaper than reasoning about it during review — and the identifier scan
       # below is the only thing that turns "we ran the script" into "the site is
       # actually clean".
-      - name: Guard the surface (two pages, sanitized snapshot only)
+      - name: Guard the surface (three pages, sanitized snapshot only)
         run: |
           set -euo pipefail
           cd apps/playground/dist
           pages=$(find . -maxdepth 1 -name '*.html' -printf '%f\n' | sort)
           echo "published html: ${pages//$'\n'/ }"
-          if [ "$pages" != $'index.html\nvent-demo.html' ]; then
+          if [ "$pages" != $'examples.html\nindex.html\nvent-demo.html' ]; then
             echo "::error::unexpected published page set: ${pages//$'\n'/ }"
             exit 1
           fi

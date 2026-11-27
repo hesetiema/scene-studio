@@ -51,6 +51,12 @@ export interface EnvironmentRigOptions {
   onSkyboxError?: (error: unknown, source: string) => void;
   /** Built-in studio IBL to prefilter first (default `"room"`). */
   preset?: EnvironmentPreset;
+  /**
+   * Fired once, the first time an IBL was actually requested and PMREM could
+   * not run. Silent degradation was a real support cost: the scene renders,
+   * looks flat, and nothing says why.
+   */
+  onIblUnavailable?: (reason: string) => void;
 }
 
 export interface EnvironmentRig {
@@ -162,6 +168,14 @@ export function createEnvironmentRig(
   const renderer = options.renderer as { isWebGLRenderer?: boolean } | null | undefined;
   const canUsePmrem = renderer?.isWebGLRenderer === true;
 
+  /** One report per rig: the first request PMREM could not serve. */
+  let iblDegradationReported = false;
+  const reportIblUnavailable = (reason: string): void => {
+    if (canUsePmrem || iblDegradationReported) return;
+    iblDegradationReported = true;
+    options.onIblUnavailable?.(reason);
+  };
+
   const prefilter = (source: THREE.Texture): THREE.Texture => {
     const pmrem = new THREE.PMREMGenerator(renderer as unknown as THREE.WebGLRenderer);
     const target = pmrem.fromEquirectangular(source);
@@ -226,7 +240,13 @@ export function createEnvironmentRig(
 
   /** Lazily (re)prefilter the selected studio preset; never rejects. */
   const ensureStudio = (): void => {
-    if (studioRequest || disposed || !canUsePmrem) return;
+    if (!canUsePmrem) {
+      reportIblUnavailable(
+        "PMREM needs a WebGL context, so the built-in studio IBL was skipped",
+      );
+      return;
+    }
+    if (studioRequest || disposed) return;
     if (studioTexture !== null && studioPreset === preset) return;
 
     const wanted = preset;
@@ -275,7 +295,12 @@ export function createEnvironmentRig(
       return;
     }
     // No GPU context: PMREM cannot run, so the studio stays in charge.
-    if (!canUsePmrem) return;
+    if (!canUsePmrem) {
+      reportIblUnavailable(
+        "PMREM needs a WebGL context, so the requested environment map was skipped",
+      );
+      return;
+    }
 
     void (async () => {
       let source: THREE.Texture | null = null;
@@ -348,6 +373,11 @@ export function createEnvironmentRig(
         }
 
         // A backdrop is only *seen*, unless it doubles as the light probe.
+        if (asEnvironment && !canUsePmrem) {
+          reportIblUnavailable(
+            "PMREM needs a WebGL context, so the skybox lit the backdrop only",
+          );
+        }
         const prefiltered = asEnvironment && canUsePmrem ? prefilter(source) : null;
         if (disposed || token !== skyboxToken) {
           source.dispose();

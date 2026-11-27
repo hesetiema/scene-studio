@@ -245,3 +245,48 @@ describe("ViewStateSchema v3: additional lights", () => {
     expect(ViewStateSchema.safeParse(missing).success).toBe(false);
   });
 });
+
+describe("SceneDocumentSchema v6: custom objects", () => {
+  const custom = {
+    ...validObject,
+    id: "custom-1",
+    type: "custom" as const,
+    factory: "water-surface",
+    params: { segments: 64, amplitude: 0.4 },
+  };
+
+  it("accepts a custom object with a factory and free-form params", () => {
+    const result = SceneDocumentSchema.safeParse({ ...validDoc, objects: [custom] });
+    expect(result.success).toBe(true);
+  });
+
+  it("accepts a custom object without params", () => {
+    const { params: _params, ...bare } = custom;
+    expect(SceneDocumentSchema.safeParse({ ...validDoc, objects: [bare] }).success).toBe(true);
+  });
+
+  it("rejects a custom object without a factory name", () => {
+    const { factory: _factory, ...withoutFactory } = custom;
+    expect(
+      SceneDocumentSchema.safeParse({ ...validDoc, objects: [withoutFactory] }).success,
+    ).toBe(false);
+  });
+
+  it("rejects factory / params on the built-in types", () => {
+    for (const object of [
+      { ...validObject, factory: "water-surface" },
+      { ...validObject, params: { segments: 8 } },
+    ]) {
+      expect(SceneDocumentSchema.safeParse({ ...validDoc, objects: [object] }).success).toBe(false);
+    }
+  });
+
+  it("rejects assetId and geometry on a custom object", () => {
+    for (const object of [
+      { ...custom, assetId: "asset-1" },
+      { ...custom, geometry: { kind: "box" } },
+    ]) {
+      expect(SceneDocumentSchema.safeParse({ ...validDoc, objects: [object] }).success).toBe(false);
+    }
+  });
+});

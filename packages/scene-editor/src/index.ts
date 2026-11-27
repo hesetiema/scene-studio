@@ -93,6 +93,7 @@ export {
   type SceneEditorEventMap,
   type SceneEditorElementEventMap,
   type CreateSceneEditorOptions,
+  type CloneObjectOptions,
 } from "./runtime/create-scene-editor";
 export { handleEditorKeyCommand, type KeyboardLike } from "./runtime/keyboard";
 export { FakeRuntime } from "./runtime/fake-runtime";
@@ -100,9 +101,13 @@ export { DisposerStack } from "./runtime/disposer-stack";
 export { SelectionManager } from "./runtime/selection-manager";
 export { TypedEventBus } from "./runtime/typed-event-bus";
 export type {
+  CustomObjectDTO,
   DisplayModeId,
   EnvironmentPreset,
+  FrameCallback,
+  FrameInfo,
   MorphTargetInfo,
+  ObjectFactory,
   RuntimeContract,
   RuntimeEventBus,
   RuntimeEventMap,

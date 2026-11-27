@@ -1,6 +1,7 @@
 import { CommandHistory, type Command } from "../core/history/command-history";
 import { TransformCommand } from "../core/commands/transform-command";
 import { AddObjectCommand } from "../core/commands/add-object-command";
+import { CloneObjectCommand } from "../core/commands/clone-object-command";
 import { RemoveObjectCommand, type RemovedObject } from "../core/commands/remove-object-command";
 import { ReparentCommand } from "../core/commands/reparent-command";
 import { SetMaterialCommand } from "../core/commands/set-material-command";
@@ -9,6 +10,7 @@ import { DisposerStack } from "./disposer-stack";
 import { SelectionManager } from "./selection-manager";
 import type { RuntimeContract, RuntimeEventMap, Transform } from "./runtime-contract";
 import { parseSceneDocument } from "../core/document/parse";
+import { createObjectId } from "../core/document/object-id";
 import { viewFingerprint } from "../core/document/view-fingerprint";
 import { validateHierarchy } from "../core/document/hierarchy";
 import { SceneEditorError, SceneErrorCode } from "../core/events/errors";
@@ -19,8 +21,19 @@ import {
   type MaterialDTO,
   type SceneDocument,
   type SceneObjectDTO,
+  type Vec3,
   type ViewState,
 } from "../core/document/schema";
+
+/** Options for {@link EditorController.cloneObject}. */
+export interface CloneObjectOptions {
+  /**
+   * Shift the clone's root by this vector; the copied subtree follows it.
+   * Defaults to zero — a host that wants the duplicate visible while the
+   * original is still mounted passes an offset itself.
+   */
+  readonly offset?: Vec3;
+}
 
 /** Collect an object plus every descendant, each with its original index. */
 function collectSubtree(objects: readonly SceneObjectDTO[], rootId: string): RemovedObject[] {
@@ -285,6 +298,66 @@ export class EditorController {
     await add.call(this.runtime, dto);
 
     this.history.execute(new AddObjectCommand(dto, this.#ops, { mounted: true }));
+  }
+
+  /**
+   * Duplicate an object **and its whole subtree** as one undoable step,
+   * inserted directly after the original.
+   *
+   * The clone's root keeps the original's parent, so it lands beside it rather
+   * than at the scene root; descendants are re-parented inside the copy and
+   * every id is fresh (`createObjectId`). Mounting happens before the command,
+   * root-first, because a child whose parent is not live yet would be promoted
+   * to the scene root — and a failed mount rolls the already-mounted clones
+   * back instead of leaving the document referencing them.
+   */
+  async cloneObject(id: string, options: CloneObjectOptions = {}): Promise<string> {
+    const doc = this.#requireDocument();
+    const root = doc.objects.find((candidate) => candidate.id === id);
+    if (!root) {
+      throw new SceneEditorError(SceneErrorCode.Validation, `Unknown object id: ${id}`, {
+        detail: { id },
+      });
+    }
+
+    const add = this.runtime.addObject;
+    if (!add) throw this.#unsupported("addObject");
+
+    const subtree = collectSubtree(doc.objects, id);
+    const ids = new Map(subtree.map(({ dto }) => [dto.id, createObjectId()]));
+    const clones = subtree.map(({ dto }) => {
+      const clone = structuredClone(dto);
+      clone.id = ids.get(dto.id)!;
+      if (dto.parentId !== undefined) {
+        // A parent outside the subtree stays as it is: that is what keeps the
+        // clone next to the original instead of at the scene root.
+        const parent = ids.get(dto.parentId);
+        if (parent !== undefined) clone.parentId = parent;
+      }
+      if (dto.id === id && options.offset !== undefined) {
+        const [x, y, z] = options.offset;
+        clone.position = [clone.position[0] + x, clone.position[1] + y, clone.position[2] + z];
+      }
+      return clone;
+    });
+
+    const mounted: string[] = [];
+    try {
+      for (const dto of clones) {
+        await add.call(this.runtime, dto);
+        mounted.push(dto.id);
+      }
+    } catch (error) {
+      // The document never referenced these, so dropping the live copy is
+      // enough — no undo step, no history noise.
+      for (const mountedId of mounted) this.runtime.removeObject?.(mountedId);
+      throw error;
+    }
+
+    const insertIndex = Math.max(...subtree.map(({ index }) => index)) + 1;
+    this.history.execute(new CloneObjectCommand(clones, insertIndex, this.#ops, { mounted: true }));
+    // Root-first, so the head of the list is the clone the host should select.
+    return clones[0]!.id;
   }
 
   /** Remove an object and its whole subtree in one undoable step. */

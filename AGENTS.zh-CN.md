@@ -14,7 +14,7 @@
 | 文档 | 语言 | 读它来了解 |
 |---|---|---|
 | [README.zh-CN.md](README.zh-CN.md) | 中文 | 产品是什么、两种使用形态、门禁表 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 中文 | 分层、21 条设计决策与其代价、实测基准、已知边界 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 中文 | 分层、24 条设计决策与其代价、实测基准、已知边界 |
 | [TODOS.md](TODOS.md) | 中文 | 已完成、待办、**明确非目标（§5）** |
 | [packages/scene-editor/API.md](packages/scene-editor/API.md) | 英文 | 全部公开符号 |
 | [apps/playground/README.md](apps/playground/README.md) | 英文 | 参考宿主、模块地图、本地数据准备 |
@@ -70,8 +70,8 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 
 破坏其中任何一条都是回归，不是重构。有对应检查的地方已标明。
 
-1. **依赖方向单向。** `core` ← `runtime` ← {`element`, `three`}。当前实测：**79 个文件、
-   261 条静态内部边、0 个循环** —— 循环数必须保持 0。唯一残留的反向边是
+1. **依赖方向单向。** `core` ← `runtime` ← {`element`, `three`}。当前实测：**83 个文件、
+   278 条静态内部边、0 个循环** —— 循环数必须保持 0。唯一残留的反向边是
    `core/commands/transform-command.ts` → `runtime/runtime-contract.ts` 的
    `import type { Transform }`（纯类型）；`Transform` 本质是文档概念，理应归 `core`。
 
@@ -93,8 +93,9 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
    （并在 `FakeRuntime` 里给兜底实现）。加必选成员会一次性打断所有自定义运行时和所有测试。
 
 5. **显示态永不进文档。** 色调映射、曝光、阴影、`display-mode`、`explode`、相机环绕都是
-   预览态；只有 `view`（相机/灯光/环境）持久化。`view` 停在 **schema v3** —— 加字段意味着
-   schema 升版 + `core/document/migrations.ts` 迁移 + fixture 重写。不要为了发一个查看器特性而动它。
+   预览态；只有 `view`（相机/灯光/环境）持久化。文档 schema 现在是 **v6**，从 v3 起每次都
+   只加可选字段或新节点类型 —— 加字段意味着 schema 升版 + `core/document/migrations.ts` 迁移
+   + fixture 重写。不要为了发一个查看器特性而动它。
 
 6. **SDK 不做任何宿主 I/O。** 保存 = `save-request` → 宿主 `PUT` → `markSaved(revision)`。
    revision 不匹配时暴露结构化冲突；SDK 从不自动合并。
@@ -163,7 +164,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 - **E2E：** Playwright。**用 `127.0.0.1`，不要用 `localhost`** —— dev server 只绑 IPv4。
 - **视觉基线：** 仅 canvas、SwiftShader、1% 容差。用
   `pnpm test:e2e:visual --update-snapshots` 刷新并提交 PNG。
-- **`@scenio` 是已在用的 scope**（`0.7.1` 为仓库版本；线上以 `npm view @scenio/scene-editor dist-tags`
+- **`@scenio` 是已在用的 scope**（`0.8.0` 为仓库版本，npm `latest` 仍是 `0.7.1`；线上以 `npm view @scenio/scene-editor dist-tags`
   为准）。**绝不要自己执行 `npm publish`** —— 它不可
   撤销且对外可见，必须先问持有凭据的人。发版本身是自动的：推一个与包版本号相同的 tag，
   `publish.yml` 就会发布，认证走 **npm 信任发布（OIDC）**。仓库里没有任何 npm token，
@@ -194,7 +195,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 
 ## 已知弱点（已知且接受 —— 没人要求就别去「改进」）
 
-- `element/scene-editor-element.ts` 有 **2042 行**，单个 class，约 95 个公开成员 + 约 42 个私有成员。
+- `element/scene-editor-element.ts` 有 **2095 行**，单个 class，约 97 个公开成员 + 约 42 个私有成员。
   它是刻意的聚合：加载编排、解码器装配、模式投影，以及 DOM 契约本身。
   它同时也是全仓最难单测的文件。**connect 装配已拆成七个命名阶段** —— `#mountCanvas` →
   `#createRuntime` → `#pushInitialState` → `#wireInput` → `#wireViewport` → `#forwardFacadeEvents`
@@ -213,7 +214,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
     `cameraFromOrbit`）与属性解析器（`parseVector3`、`parseOrbitToken`、`parseAngle`）。
     `slot-chrome` 与 `viewer-attributes` 都 import 它；它不从 `element/` 里 import 任何东西。
   **不要**外置加载流水线（139 行但触碰 17 个跨簇字段），也不要外置公开转发层 —— 两者都没有干净的接缝。
-- `three/three-runtime.ts` 有 **1 361 行**：`RuntimeContract` 实现 + 一层扁平转发，按 9 个分节
+- `three/three-runtime.ts` 有 **1 498 行**：`RuntimeContract` 实现 + 一层扁平转发，按 9 个分节
   组织（Engine seams / RuntimeContract / Viewer-side extras / Selection / Variants /
   Embedded cameras / Morph / Animation / Internals）。转发层刻意扁平 —— 不要为了行数去切。
 - **装配在 `three/assembly.ts`**（`createRigSet`）。创建顺序是有约束的，且只在这一处可审：
@@ -221,10 +222,10 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
   batcher + resources → object store → display / explode / contact shadow → gizmo。
   **新增一个 rig = 这里加一段 + `RigSet` 加一个字段 + 构造函数加一行赋值。**
   装配的 options 用结构化子集 `AssemblyOptions`，不反向 import runtime —— 那会构成循环（B3）。
-- `three/viewer/` 20 个单职责模块，其中 **10 个 `create*Rig` 工厂**（animation、camera、
+- `three/viewer/` 21 个单职责模块，其中 **10 个 `create*Rig` 工厂**（animation、camera、
   contact shadow、display、environment、explode、gizmo、instancing、lighting、morph；
   `contact-shadow.ts` 是第 10 个实现，只是文件名没带 `-rig`），外加 `object-store`、
-  `render-loop`、`framing`、`shared-resources`。合批器的三个部件在旁边的 `three/viewer/instancing/`：
+  `render-loop`、`frame-loop`、`framing`、`shared-resources`。合批器的三个部件在旁边的 `three/viewer/instancing/`：
   `fingerprint.ts`（什么算同内容、什么允许合批）、`chunks.ts`（单个 `InstancedMesh` 的槽位/扩容/销毁）、
   `layout.ts`（纯函数空间排序）。
 - `apps/playground/src/vent/bim/`（770 行：Revit 楼层加载、FBX、轮廓网格、单位换算）是**服务于单一
@@ -236,7 +237,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
   `pack-smoke` 这个 CI job。它遍历 `src/`、区分静态/懒加载/纯类型引用，一秒内报出 B1/B2/B3 违规。
   改动跨层 import 后先跑它：往 `core/` 里加一个 `three` import 能通过 `pnpm typecheck`，
   否则只表现为一个莫名其妙的测试环境报错。注意它按**全图**判环，所以**纯类型**的环在这里
-  会红，而 `tsc` 是绿的。当前基线：78 文件 / 258 条边 / 0 循环。
+  会红，而 `tsc` 是绿的。当前基线：83 文件 / 278 条边 / 0 循环。
 
 ---
 

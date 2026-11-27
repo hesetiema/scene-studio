@@ -107,9 +107,16 @@ export default defineConfig(({ mode }) => {
     build: {
       rollupOptions: {
         input: pages
-          ? { main: html("index.html"), ventDemo: html("vent-demo.html") }
+          ? {
+              main: html("index.html"),
+              ventDemo: html("vent-demo.html"),
+              // Programmatic scenes only — no `data/` dependency, so the public
+              // site can answer "what does this thing do?" without a snapshot.
+              examples: html("examples.html"),
+            }
           : {
               demos: html("demos.html"),
+              examples: html("examples.html"),
               main: html("index.html"),
               perf: html("perf.html"),
               minimal: html("minimal.html"),

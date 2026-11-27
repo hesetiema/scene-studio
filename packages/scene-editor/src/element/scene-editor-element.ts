@@ -2,6 +2,8 @@ import { SceneEditorError, SceneErrorCode } from "../core/events/errors";
 import type {
   DisplayModeId,
   EnvironmentPreset,
+  FrameCallback,
+  ObjectFactory,
   RuntimeContract,
   Transform,
 } from "../runtime/runtime-contract";
@@ -29,6 +31,7 @@ import {
   type LazyDecoderOptions,
 } from "../assets/lazy-decoders";
 import type { Command } from "../core/history/command-history";
+import type { CloneObjectOptions } from "../runtime/editor-controller";
 import {
   createSceneEditor,
   type SceneEditor,
@@ -971,6 +974,10 @@ export class SceneEditorElement extends HTMLElement {
     this.#requireEditor().setMaterial(id, material);
   }
 
+  cloneObject(id: string, options?: CloneObjectOptions): Promise<string> {
+    return this.#requireEditor().cloneObject(id, options);
+  }
+
   undo(): void {
     this.#requireEditor().undo();
   }
@@ -1074,6 +1081,41 @@ export class SceneEditorElement extends HTMLElement {
       throw new SceneEditorError(SceneErrorCode.Lifecycle, "Runtime does not support capture");
     }
     return runtime.toBlob(type, quality);
+  }
+
+  /**
+   * Run `callback` once per rendered frame — after the animation mixers advance,
+   * before the draw. This is how a host adds motion the document model cannot
+   * express (custom sim, procedural camera, shader uniforms).
+   *
+   * The returned function unsubscribes; the last unsubscribe parks the loop, so
+   * a viewer that never subscribes stays fully on-demand.
+   */
+  onFrame(callback: FrameCallback): () => void {
+    const runtime = this.#requireEditor().runtime;
+    if (!runtime.onFrame) {
+      throw new SceneEditorError(
+        SceneErrorCode.Lifecycle,
+        "Runtime does not support per-frame callbacks (onFrame)",
+      );
+    }
+    return runtime.onFrame(callback);
+  }
+
+  /**
+   * Register the builder behind a `custom` document object (`"type": "custom"`
+   * in the document, `factory` naming it here). Call before loading the
+   * document: the registry is read when an object is mounted.
+   */
+  registerObjectFactory(name: string, factory: ObjectFactory): () => void {
+    const runtime = this.#requireEditor().runtime;
+    if (!runtime.registerObjectFactory) {
+      throw new SceneEditorError(
+        SceneErrorCode.Lifecycle,
+        "Runtime does not support custom object factories (registerObjectFactory)",
+      );
+    }
+    return runtime.registerObjectFactory(name, factory);
   }
 
   /** Export the document objects as GLB (default) or `.gltf` JSON. */
@@ -1821,6 +1863,12 @@ export class SceneEditorElement extends HTMLElement {
     });
     editor.on("finished", () => {
       this.dispatchEvent(new CustomEvent("finished", { detail: {} }));
+    });
+    // A capability fell back (no IBL, no contact shadow, WebGPU on WebGL2).
+    // Forwarded verbatim so a host can log it; the overlay stays empty because
+    // the scene did render.
+    editor.on("capability-degraded", (payload) => {
+      this.dispatchEvent(new CustomEvent("capability-degraded", { detail: payload }));
     });
     editor.on("load", (payload) => {
       // A preview is *one* asset, so the store's "partial success" rule (skip

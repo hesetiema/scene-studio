@@ -11,7 +11,9 @@ import type {
   AutoRotateOptions,
   CameraControlsOptions,
   EnvironmentPreset,
+  FrameCallback,
   MorphTargetInfo,
+  ObjectFactory,
   RuntimeContract,
   RuntimeEventMap,
   DisplayModeId,
@@ -69,6 +71,7 @@ export class FakeRuntime implements RuntimeContract {
       targetIndex: number;
       value: number;
     }>,
+    registerObjectFactory: [] as Array<{ name: string; unregistered: boolean }>,
   };
   /** Names `setCameraByName` will report as found. */
   camerasList: string[] = [];
@@ -292,6 +295,41 @@ export class FakeRuntime implements RuntimeContract {
     // Nothing to animate here: land on the goal at once, so the element's
     // getters (`getCameraOrbit`, `getFieldOfView`) read the new pose.
     this.applyViewState({ ...this.getViewState(), camera: structuredClone(view) });
+  }
+
+  #frameCallbacks = new Set<FrameCallback>();
+  #frameElapsed = 0;
+
+  onFrame(callback: FrameCallback): () => void {
+    this.#frameCallbacks.add(callback);
+    return () => {
+      this.#frameCallbacks.delete(callback);
+    };
+  }
+
+  /** Test helper: deliver one frame to the live subscribers, in order. */
+  advanceFrame(delta = 1 / 60): void {
+    this.#frameElapsed += delta;
+    const info = { delta, elapsed: this.#frameElapsed };
+    for (const callback of [...this.#frameCallbacks]) callback(info);
+  }
+
+  /** Live `onFrame` subscriptions; `0` proves the host really unsubscribed. */
+  get frameSubscribers(): number {
+    return this.#frameCallbacks.size;
+  }
+
+  /** Factories registered through the contract, last registration wins. */
+  readonly objectFactories = new Map<string, ObjectFactory>();
+
+  registerObjectFactory(name: string, factory: ObjectFactory): () => void {
+    const entry = { name, unregistered: false };
+    this.calls.registerObjectFactory.push(entry);
+    this.objectFactories.set(name, factory);
+    return () => {
+      entry.unregistered = true;
+      if (this.objectFactories.get(name) === factory) this.objectFactories.delete(name);
+    };
   }
 
   jumpCameraToGoal(): void {
