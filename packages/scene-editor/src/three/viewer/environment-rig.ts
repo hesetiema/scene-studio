@@ -96,13 +96,13 @@ export interface EnvironmentRig {
   dispose(): void;
 }
 
-/** Equirectangular HDR / EXR / LDR image → texture, format picked by extension. */
+/** Equirectangular HDR / EXR / LDR image → texture, format picked by extension then magic bytes. */
 async function loadEquirectTexture(url: string): Promise<THREE.Texture> {
+  // Fast path: infer from the file extension (works for the common case of
+  // authored asset URLs with a clean path).
   const ext = url.split("?")[0]?.split(".").pop()?.toLowerCase();
 
   if (ext === "hdr") {
-    // three r186 renamed RGBELoader → HDRLoader (the old name is a deprecated
-    // alias). Same Radiance format, so a `.hdr` panorama loads either way.
     const { HDRLoader } = await import("three/examples/jsm/loaders/HDRLoader.js");
     const texture = await new HDRLoader().loadAsync(url);
     texture.mapping = THREE.EquirectangularReflectionMapping;
@@ -116,7 +116,46 @@ async function loadEquirectTexture(url: string): Promise<THREE.Texture> {
     return texture;
   }
 
-  // LDR panoramas (jpg/png) still work as a light probe; they just carry less range.
+  // For blob:, data:, signed, or extension-less URLs the extension is useless.
+  // Fetch the first 11 bytes and check magic sequences:
+  //   HDR (Radiance RGBE):  "#?RADIANCE\n"  (first 2 bytes: 0x23 0x3F)
+  //   EXR (OpenEXR):        0x76 0x2F 0x31 0x01
+  if (
+    ext == null ||
+    url.startsWith("blob:") ||
+    url.startsWith("data:") ||
+    !["hdr", "exr", "jpg", "jpeg", "png", "webp"].includes(ext)
+  ) {
+    try {
+      const response = await fetch(url, { headers: { Range: "bytes=0-10" } });
+      const buffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      // "#?" = Radiance HDR magic
+      if (bytes[0] === 0x23 && bytes[1] === 0x3f) {
+        const { HDRLoader } = await import("three/examples/jsm/loaders/HDRLoader.js");
+        const texture = await new HDRLoader().loadAsync(url);
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        return texture;
+      }
+      // OpenEXR magic: 0x76 0x2F 0x31 0x01
+      if (
+        bytes[0] === 0x76 &&
+        bytes[1] === 0x2f &&
+        bytes[2] === 0x31 &&
+        bytes[3] === 0x01
+      ) {
+        const { EXRLoader } = await import("three/examples/jsm/loaders/EXRLoader.js");
+        const texture = await new EXRLoader().loadAsync(url);
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        return texture;
+      }
+    } catch {
+      // Partial fetch not supported (CORS, server rejects Range) — fall through
+      // to the LDR loader; a confusing render beats a silent failure.
+    }
+  }
+
+  // LDR panoramas (jpg/png/webp) still work as a light probe; they just carry less range.
   const texture = await new THREE.TextureLoader().loadAsync(url);
   texture.mapping = THREE.EquirectangularReflectionMapping;
   texture.colorSpace = THREE.SRGBColorSpace;

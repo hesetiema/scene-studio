@@ -1,4 +1,5 @@
 import { AssetError, AssetErrorCode, describeAsset } from "./asset-error";
+import { disposeAssetScene } from "./asset-dispose";
 import { assetFormatHint } from "./format";
 import type { AssetLoadContext, LoadedAsset } from "./asset-cache";
 import {
@@ -104,7 +105,7 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
     const asset: LoadedAsset = {
       scene: root,
       dispose: () => {
-        (root as { dispose?: () => void }).dispose?.();
+        disposeAssetScene(root, asset.variants);
       },
     };
     // Forward clips: the resolver path is the one <scene-editor src> uses.

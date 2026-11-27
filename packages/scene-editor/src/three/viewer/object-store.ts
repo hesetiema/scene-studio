@@ -18,6 +18,7 @@ import {
   instantiateAsset,
   tagSceneObject,
   type MaterialOverrideHandle,
+  type MaterialOverrideOptions,
 } from "./object-factory";
 import {
   createSharedResourcePool,
@@ -25,6 +26,7 @@ import {
   type SharedResourceStats,
 } from "./shared-resources";
 import { mergeAssetMeshes, type AssetMergeHandle } from "./asset-merge";
+import { ASSET_MESH_KEY } from "./instancing/fingerprint";
 
 export interface AssetMountedInfo {
   objectId: string;
@@ -69,6 +71,12 @@ export interface ObjectStoreOptions {
    * in one place.
    */
   resources?: SharedResourcePool;
+  /** assetId → URL for `material.map` / `roughnessMap` / `normalMap` overrides. */
+  resolveAsset?: (assetId: string) => Promise<string>;
+  /** Injectable texture loader seam (tests); defaults to THREE.TextureLoader via `resolveAsset`. */
+  loadTexture?: (assetId: string, colorSpace: THREE.ColorSpace) => Promise<THREE.Texture>;
+  /** Fired when an async material texture finishes applying so on-demand renderers repaint. */
+  onTextureReady?: () => void;
 }
 
 /**
@@ -188,6 +196,29 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
   /** Only a pool this store created is disposed here. */
   const ownsResources = options.resources === undefined;
 
+  let textureLoaderInstance: THREE.TextureLoader | null = null;
+  const loadTexture: MaterialOverrideOptions["loadTexture"] = options.loadTexture
+    ? options.loadTexture
+    : options.resolveAsset
+      ? async (assetId, colorSpace) => {
+          const url = await options.resolveAsset!(assetId);
+          textureLoaderInstance ??= new THREE.TextureLoader();
+          const texture = await textureLoaderInstance.loadAsync(url);
+          texture.colorSpace = colorSpace;
+          return texture;
+        }
+      : undefined;
+
+  function overrideOptions(dto: SceneObjectDTO): MaterialOverrideOptions | undefined {
+    if (!loadTexture) return undefined;
+    return {
+      loadTexture,
+      ...(options.onTextureReady ? { onTextureReady: options.onTextureReady } : {}),
+      onTextureError: (error, assetId) =>
+        options.onAssetError(error, { ...dto, assetId }),
+    };
+  }
+
   /**
    * Decide, again, whether one object should be batched.
    *
@@ -200,7 +231,11 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
     if (!batcher) return;
     const object = objects.get(id);
     if (!object) return;
-    if (selected.has(id) || overrides.has(id) || assets.has(id)) {
+    const asset = assets.get(id);
+    const hasDynamicAssetState =
+      asset !== undefined &&
+      ((asset.animations?.length ?? 0) > 0 || asset.variants !== undefined);
+    if (selected.has(id) || overrides.has(id) || hasDynamicAssetState) {
       // Any one reason is enough to need a private draw call.
       batcher.exclude(id);
       return;
@@ -367,10 +402,17 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
     // that share a material becomes one draw call per material. Skipped when the
     // asset has clips (they target nodes that would no longer exist as meshes)
     // or variants (a variant switch rewrites `mesh.material` per node).
-    const merge: AssetMergeHandle | null =
-      (asset.animations?.length ?? 0) === 0 && asset.variants === undefined
-        ? mergeAssetMeshes(object)
-        : null;
+    const staticAsset = (asset.animations?.length ?? 0) === 0 && asset.variants === undefined;
+    const merge: AssetMergeHandle | null = staticAsset ? mergeAssetMeshes(object) : null;
+    if (staticAsset) {
+      let meshIndex = 0;
+      object.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (mesh.isMesh === true && mesh.children.length === 0) {
+          mesh.userData[ASSET_MESH_KEY] = `${assetId}#${meshIndex++}`;
+        }
+      });
+    }
     assets.set(dto.id, asset);
     // A variant chosen before the asset finished loading still wins.
     applyVariantToObject(dto.id, object, asset.variants);
@@ -418,7 +460,7 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
 
     // Groups carry no surface of their own; their children keep their own DTOs.
     if (dto.material && dto.type !== "group") {
-      overrides.set(dto.id, applyMaterialOverride(object, dto.material));
+      overrides.set(dto.id, applyMaterialOverride(object, dto.material, overrideOptions(dto)));
     }
   }
 
@@ -494,29 +536,52 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
       }
 
       const total = mountable.length;
-      let done = 0;
+      // Per-slot progress: each object occupies one slot [0, 1].
+      const slotProgress = new Array<number>(total).fill(0);
       let lastReported = -1;
       // Explicit zero: hosts can switch a progress bar into "loading" state.
       onProgress?.({ totalProgress: 0, reason: "model-load" });
-      // Byte progress is per asset; normalize it into the document-wide slice
-      // so a multi-object document reports one monotonic 0..1 curve.
-      const report = (fraction: number): void => {
-        const totalProgress = Math.min(1, (done + Math.min(fraction, 1)) / total);
+
+      /**
+       * Report the aggregate progress (sum of all slots / total).
+       * Throttled to 1 % increments to avoid flooding the host.
+       */
+      const reportSlot = (index: number, fraction: number): void => {
+        slotProgress[index] = Math.min(1, fraction);
+        // Sum is monotonic once each slot only moves forward.
+        const sum = slotProgress.reduce((acc, v) => acc + v, 0);
+        const totalProgress = Math.min(1, sum / total);
         if (totalProgress < 1 && totalProgress - lastReported < 0.01) return;
         lastReported = totalProgress;
         onProgress?.({ totalProgress, reason: "model-load" });
       };
 
-      for (const dto of mountable) {
-        try {
-          await createOne(dto, report);
-        } catch (error) {
-          // partial success: skip the failed object, keep loading the rest
-          options.onAssetError(error, dto);
+      // Load up to CONCURRENCY assets in parallel. Each slot reports its own
+      // byte progress; the aggregate curve stays monotonic because completed
+      // slots stay at 1 and in-flight slots only move forward.
+      const CONCURRENCY = 4;
+      let nextIndex = 0;
+
+      async function runWorker(): Promise<void> {
+        while (nextIndex < mountable.length) {
+          const index = nextIndex++;
+          const dto = mountable[index];
+          if (!dto) break;
+          try {
+            await createOne(dto, (fraction) => reportSlot(index, fraction));
+          } catch (error) {
+            // partial success: skip the failed object, keep loading the rest
+            options.onAssetError(error, dto);
+          }
+          reportSlot(index, 1);
         }
-        done += 1;
-        report(0);
       }
+
+      const workers: Promise<void>[] = [];
+      for (let i = 0; i < Math.min(CONCURRENCY, mountable.length); i++) {
+        workers.push(runWorker());
+      }
+      await Promise.all(workers);
 
       attachAll(mountable);
     },
@@ -570,7 +635,21 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
       const object = objects.get(id);
       if (!object) return;
       if (material) {
-        overrides.set(id, applyMaterialOverride(object, material));
+        overrides.set(
+          id,
+          applyMaterialOverride(
+            object,
+            material,
+            overrideOptions({
+              id,
+              type: "mesh",
+              name: object.name,
+              position: [0, 0, 0],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+            }),
+          ),
+        );
         // A per-object material cannot be shared with 5 000 instances.
         refreshBatching(id);
         return;

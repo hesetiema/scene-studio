@@ -2,45 +2,45 @@ import * as THREE from "three";
 import type { PluginContext, SceneEditorPlugin } from "../plugins/plugin";
 
 export interface SelectionHighlightOptions {
-  /** Emissive color applied to selected meshes. */
-  color?: number;
-  /** Emissive intensity. */
-  intensity?: number;
+  /** Box-helper line color (CSS hex string or numeric). @default 0x3fb56f */
+  color?: number | string;
 }
 
 /**
- * Example plugin: tints selected objects' materials with an emissive highlight.
+ * Example plugin: wraps selected objects in a `BoxHelper` outline.
+ *
+ * Uses `BoxHelper` instead of mutating `material.emissive` so:
+ * - Shared asset materials are never touched (no pollution across instances).
+ * - Works on any material type (MeshBasicMaterial, unlit, etc.).
+ * - Correctly handles multi-mesh hierarchies — the helper wraps the AABB of
+ *   the whole subtree, not individual child meshes.
+ *
  * Demonstrates `install(context)` + event subscription + disposer cleanup.
  */
 export function createSelectionHighlightPlugin(
   options: SelectionHighlightOptions = {},
 ): SceneEditorPlugin {
   const color = options.color ?? 0x3fb56f;
-  const intensity = options.intensity ?? 0.55;
 
   return {
     id: "selection-highlight",
     install(context: PluginContext) {
       const runtime = context.runtime as {
         getObjectById?: (id: string) => THREE.Object3D | undefined;
+        scene?: THREE.Scene;
       };
-      if (!runtime.getObjectById) return; // non-three runtime: no-op
+      if (!runtime.getObjectById || !runtime.scene) return; // non-three runtime: no-op
 
-      interface Applied {
-        material: THREE.MeshStandardMaterial;
-        prevColor: number;
-        prevIntensity: number;
-      }
-      const applied = new Map<string, Applied[]>();
+      const scene = runtime.scene;
+      /** Active helpers, keyed by selected object id. */
+      const helpers = new Map<string, THREE.BoxHelper>();
 
       const clear = (): void => {
-        for (const entries of applied.values()) {
-          for (const a of entries) {
-            a.material.emissive.setHex(a.prevColor);
-            a.material.emissiveIntensity = a.prevIntensity;
-          }
+        for (const helper of helpers.values()) {
+          scene.remove(helper);
+          helper.dispose();
         }
-        applied.clear();
+        helpers.clear();
       };
 
       const highlight = (ids: readonly string[]): void => {
@@ -48,28 +48,12 @@ export function createSelectionHighlightPlugin(
         for (const id of ids) {
           const obj = runtime.getObjectById!(id);
           if (!obj) continue;
-          const entries: Applied[] = [];
-          obj.traverse((child) => {
-            const mesh = child as THREE.Mesh;
-            if (!mesh.isMesh) return;
-            const materials = Array.isArray(mesh.material)
-              ? mesh.material
-              : mesh.material
-                ? [mesh.material]
-                : [];
-            for (const mat of materials) {
-              const std = mat as THREE.MeshStandardMaterial;
-              if (!std.emissive) continue;
-              entries.push({
-                material: std,
-                prevColor: std.emissive.getHex(),
-                prevIntensity: std.emissiveIntensity ?? 0,
-              });
-              std.emissive.setHex(color);
-              std.emissiveIntensity = intensity;
-            }
-          });
-          applied.set(id, entries);
+          const helper = new THREE.BoxHelper(obj, color);
+          // Keep the helper in sync with animated / transformed objects.
+          // `update()` is called once here; for static objects this is enough.
+          helper.update();
+          scene.add(helper);
+          helpers.set(id, helper);
         }
       };
 

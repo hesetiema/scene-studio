@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import {
+  ASSET_MESH_KEY,
   BATCH_PROXY_LAYER,
   contentKey,
   geometryKey,
@@ -398,5 +399,40 @@ describe("matrix sync", () => {
     target.markDirty(group);
     target.sync();
     expect(slot(chunkMeshes(target)[0]!, 0)[12]).toBeCloseTo(6);
+  });
+});
+
+describe("static glTF asset subtrees", () => {
+  function assetInstance(assetId: string, x: number): { root: THREE.Group; mesh: THREE.Mesh } {
+    // Plain BufferGeometry (no `.parameters`, just like GLTFLoader output).
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+    const mat = new THREE.MeshStandardMaterial({ color: 0x2266aa });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData[ASSET_MESH_KEY] = `${assetId}#0`;
+    const root = new THREE.Group();
+    root.position.set(x, 0, 0);
+    root.add(mesh);
+    root.updateMatrixWorld(true);
+    return { root, mesh };
+  }
+
+  it("batches repeated static asset subtrees into one InstancedMesh and restores on exclude", () => {
+    const target = createInstancingRig({ scene: new THREE.Scene() });
+    const a = assetInstance("tree", 1);
+    const b = assetInstance("tree", 4);
+
+    expect(target.admit("tree-1", a.root)).toBe(true);
+    expect(target.admit("tree-2", b.root)).toBe(true);
+    target.sync();
+
+    expect(target.stats()).toEqual({ batches: 1, chunks: 1, instances: 2 });
+    expect(a.mesh.layers.mask).toBe(1 << BATCH_PROXY_LAYER);
+    expect(b.mesh.layers.mask).toBe(1 << BATCH_PROXY_LAYER);
+
+    target.exclude("tree-1");
+    expect(target.stats()).toEqual({ batches: 1, chunks: 1, instances: 1 });
+    expect(a.mesh.layers.mask).toBe(1);
+    expect(b.mesh.layers.mask).toBe(1 << BATCH_PROXY_LAYER);
   });
 });

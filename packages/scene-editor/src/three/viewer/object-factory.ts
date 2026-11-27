@@ -150,6 +150,24 @@ export function createPrimitiveGeometry(geometry: PrimitiveGeometry): THREE.Buff
   }
 }
 
+const TEXTURE_SLOTS = [
+  { field: "map", colorSpace: THREE.SRGBColorSpace },
+  { field: "roughnessMap", colorSpace: THREE.NoColorSpace },
+  { field: "normalMap", colorSpace: THREE.NoColorSpace },
+] as const;
+
+type TextureSlotField = (typeof TEXTURE_SLOTS)[number]["field"];
+
+function applyTextureRepeat(
+  texture: THREE.Texture,
+  repeat: readonly [number, number],
+): void {
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(repeat[0], repeat[1]);
+  texture.needsUpdate = true;
+}
+
 /**
  * Write only the fields the document set — a colour-only override must not
  * reset a GLB's roughness with a default.
@@ -184,8 +202,18 @@ export function applyMaterialFields(material: THREE.Material, dto: MaterialDTO):
   if (dto.wireframe !== undefined && surface.wireframe !== undefined) {
     surface.wireframe = dto.wireframe;
   }
+  if (dto.normalScale !== undefined && surface.normalScale) {
+    surface.normalScale.set(dto.normalScale, dto.normalScale);
+  }
 
   material.needsUpdate = true;
+}
+
+/** Async texture-loading seams for {@link applyMaterialOverride}. */
+export interface MaterialOverrideOptions {
+  loadTexture?: (assetId: string, colorSpace: THREE.ColorSpace) => Promise<THREE.Texture>;
+  onTextureReady?: () => void;
+  onTextureError?: (error: unknown, assetId: string) => void;
 }
 
 /**
@@ -210,8 +238,10 @@ export interface MaterialOverrideHandle {
 export function applyMaterialOverride(
   object: THREE.Object3D,
   dto: MaterialDTO,
+  options?: MaterialOverrideOptions,
 ): MaterialOverrideHandle {
   const applied: THREE.Material[] = [];
+  const ownedTextures: THREE.Texture[] = [];
   const originals = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
 
   object.traverse((child) => {
@@ -222,6 +252,22 @@ export function applyMaterialOverride(
     const clone = (material: THREE.Material): THREE.Material => {
       const copy = material.clone();
       applyMaterialFields(copy, dto);
+      if (dto.textureRepeat !== undefined) {
+        const record = copy as unknown as Record<TextureSlotField, unknown>;
+        for (const { field } of TEXTURE_SLOTS) {
+          // Only clone existing textures when that slot is not being replaced
+          // by an async texture override; otherwise the incoming texture owns it.
+          if (dto[field] !== undefined) continue;
+          const existing = record[field] as THREE.Texture | null | undefined;
+          if (existing?.isTexture === true) {
+            const texClone = existing.clone();
+            applyTextureRepeat(texClone, dto.textureRepeat);
+            record[field] = texClone;
+            ownedTextures.push(texClone);
+            copy.needsUpdate = true;
+          }
+        }
+      }
       applied.push(copy);
       return copy;
     };
@@ -233,12 +279,42 @@ export function applyMaterialOverride(
 
   let restored = false;
 
+  if (applied.length > 0 && options?.loadTexture) {
+    for (const { field, colorSpace } of TEXTURE_SLOTS) {
+      const assetId = dto[field];
+      if (assetId === undefined) continue;
+      options.loadTexture(assetId, colorSpace).then(
+        (texture) => {
+          if (restored) {
+            texture.dispose();
+            return;
+          }
+          if (dto.textureRepeat !== undefined) {
+            applyTextureRepeat(texture, dto.textureRepeat);
+          }
+          ownedTextures.push(texture);
+          for (const copy of applied) {
+            if (!(field in copy)) continue;
+            (copy as unknown as Record<TextureSlotField, THREE.Texture>)[field] = texture;
+            copy.needsUpdate = true;
+          }
+          options.onTextureReady?.();
+        },
+        (error: unknown) => {
+          if (!restored) options.onTextureError?.(error, assetId);
+        },
+      );
+    }
+  }
+
   return {
     materials: applied,
     restore(): void {
       if (restored) return;
       restored = true;
       for (const [mesh, materials] of originals) mesh.material = materials;
+      for (const texture of ownedTextures) texture.dispose();
+      ownedTextures.length = 0;
       for (const material of applied) material.dispose();
       applied.length = 0;
     },

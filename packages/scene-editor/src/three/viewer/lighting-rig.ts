@@ -160,18 +160,87 @@ export function createLightingRig(scene: THREE.Scene, initial: LightingView): Li
     extra = [];
   };
 
-  const buildExtras = (dtos: readonly AdditionalLightDTO[]): void => {
-    releaseExtras();
-    for (const dto of dtos) {
-      const built = buildAdditional(dto);
-      scene.add(built.light);
-      if (built.target) scene.add(built.target);
-      extra.push(built);
+  /**
+   * Update ambient/directional intensity and color in-place, then diff the
+   * `additional` array: add new lights, remove deleted ones, update changed
+   * properties. A light is "the same" when its index and `kind` both match —
+   * a type change rebuilds that slot rather than mutating it.
+   */
+  function diffExtras(dtos: readonly AdditionalLightDTO[]): void {
+    // Remove trailing extras no longer in the list.
+    while (extra.length > dtos.length) {
+      const removed = extra.pop()!;
+      scene.remove(removed.light);
+      if (removed.target) scene.remove(removed.target);
+      removed.light.dispose();
     }
-  };
 
-  buildExtras(initial.additional ?? []);
+    for (let i = 0; i < dtos.length; i++) {
+      const dto = dtos[i]!;
+      const existing = extra[i];
 
+      if (!existing) {
+        // New slot: append.
+        const built = buildAdditional(dto);
+        scene.add(built.light);
+        if (built.target) scene.add(built.target);
+        extra.push(built);
+        continue;
+      }
+
+      // Type changed: replace the slot entirely.
+      const kindMismatch =
+        (dto.kind === "directional" &&
+          !(existing.light as THREE.DirectionalLight).isDirectionalLight) ||
+        (dto.kind === "point" && !(existing.light as THREE.PointLight).isPointLight) ||
+        (dto.kind === "spot" && !(existing.light as THREE.SpotLight).isSpotLight) ||
+        (dto.kind === "hemisphere" &&
+          !(existing.light as THREE.HemisphereLight).isHemisphereLight);
+
+      if (kindMismatch) {
+        scene.remove(existing.light);
+        if (existing.target) scene.remove(existing.target);
+        existing.light.dispose();
+        const built = buildAdditional(dto);
+        scene.add(built.light);
+        if (built.target) scene.add(built.target);
+        extra[i] = built;
+        continue;
+      }
+
+      // Same kind: update properties in-place.
+      existing.light.intensity = dto.intensity;
+
+      if (dto.kind === "hemisphere") {
+        const hemi = existing.light as THREE.HemisphereLight;
+        hemi.color.set(dto.skyColor);
+        hemi.groundColor.set(dto.groundColor);
+      } else {
+        existing.light.color.set(dto.color);
+        const [x, y, z] = dto.position;
+        existing.light.position.set(x, y, z);
+
+        if (dto.kind === "point") {
+          const point = existing.light as THREE.PointLight;
+          point.distance = dto.distance ?? 0;
+          point.decay = dto.decay ?? 2;
+        } else if (dto.kind === "spot") {
+          const spot = existing.light as THREE.SpotLight;
+          spot.distance = dto.distance ?? 0;
+          spot.angle = dto.angle ?? DEFAULT_SPOT_ANGLE;
+          spot.penumbra = dto.penumbra ?? 0;
+          spot.decay = dto.decay ?? 2;
+          if (dto.target !== undefined && existing.target) {
+            const [tx, ty, tz] = dto.target;
+            existing.target.position.set(tx, ty, tz);
+          }
+        }
+        // Directional: position is all that changes (kind check ensures cast is safe).
+      }
+    }
+  }
+
+  diffExtras(initial.additional ?? []);
   return {
     get lights(): readonly THREE.Light[] {
       return [ambient, directional, ...extra.map((built) => built.light)];
@@ -202,7 +271,7 @@ export function createLightingRig(scene: THREE.Scene, initial: LightingView): Li
       directional.intensity = view.directional.intensity;
       const [x, y, z] = view.directional.position;
       directional.position.set(x, y, z);
-      buildExtras(view.additional ?? []);
+      diffExtras(view.additional ?? []);
     },
     dispose(): void {
       releaseExtras();

@@ -130,6 +130,8 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
   const batches = new Map<string, Batch>();
   /** id → batch, for `exclude` / `detach` lookups. */
   const membership = new Map<string, Batch>();
+  /** Composite object id → admitted sub-mesh ids (for multi-mesh asset subtrees). */
+  const subIds = new Map<string, string[]>();
   /** Subtree roots whose world matrices were invalidated outside `sync()`. */
   const dirty = new Set<THREE.Object3D>();
   let root: THREE.Group | null = null;
@@ -297,71 +299,100 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
     for (const batch of [...batches.values()]) disposeBatch(batch);
     batches.clear();
     membership.clear();
+    subIds.clear();
     dirty.clear();
     releaseRootIfEmpty();
   }
 
+  function admitMesh(id: string, object: THREE.Mesh): boolean {
+    if (membership.has(id)) return true;
+    const key = contentKey(object);
+    if (key === null) return false;
+
+    let batch = batches.get(key);
+    if (!batch) {
+      batch = {
+        key,
+        // Clones, not the member's resources: the group must outlive whichever
+        // member happened to create it.
+        geometry: object.geometry.clone(),
+        material: (object.material as THREE.Material).clone(),
+        entries: new Map(),
+        chunks: [],
+        slot: new Map(),
+        needsLayout: false,
+      };
+      batches.set(key, batch);
+    }
+
+    // `admit` is called right after attachment; make the world matrix current
+    // without waiting for the renderer (and without one in tests).
+    object.updateWorldMatrix(true, false);
+
+    // Fill the newest chunk first: a load appends in document order, so only
+    // the tail chunk is ever partly full.
+    let chunk = batch.chunks.at(-1);
+    let chunkIndex = batch.chunks.length - 1;
+    if (!chunk || chunk.ids.length >= chunkSize) {
+      chunk = makeChunk(batch);
+      batch.chunks.push(chunk);
+      chunkIndex = batch.chunks.length - 1;
+    }
+
+    reserve(chunk, chunk.ids.length + 1, chunkSize);
+    const index = chunk.ids.length;
+    chunk.ids.push(id);
+    chunk.proxies.push(object);
+    writeSlot(chunk, index, object.matrixWorld);
+    batch.slot.set(id, { chunk: chunkIndex, index });
+    batch.entries.set(id, object);
+    // Only worth a spatial pass once the group needs more than one chunk.
+    if (batch.entries.size > chunkSize) batch.needsLayout = true;
+    // Off the rendered layer, not out of the graph: raycasting, bounds,
+    // framing and export all still see it.
+    object.layers.set(BATCH_PROXY_LAYER);
+    membership.set(id, batch);
+    publish(chunk);
+    return true;
+  }
+
+  function releaseObject(id: string): void {
+    const children = subIds.get(id);
+    if (children) {
+      subIds.delete(id);
+      for (const childId of children) releaseMember(childId);
+      return;
+    }
+    releaseMember(id);
+  }
+
   return {
     admit(id: string, object: THREE.Object3D): boolean {
-      if (membership.has(id)) return true;
-      if (!affordable(object)) return false;
+      if (membership.has(id) || subIds.has(id)) return true;
+      if (affordable(object)) return admitMesh(id, object);
+      // A Mesh that failed `affordable` (e.g. SkinnedMesh, transparent,
+      // multi-material, or Mesh with child nodes) must still be refused.
+      // Only non-mesh containers (glTF Group subtrees) fan out to leaf meshes.
+      if ((object as THREE.Mesh).isMesh === true) return false;
 
-      const key = contentKey(object);
-      if (key === null) return false;
-
-      let batch = batches.get(key);
-      if (!batch) {
-        batch = {
-          key,
-          // Clones, not the member's resources: the group must outlive whichever
-          // member happened to create it.
-          geometry: object.geometry.clone(),
-          material: (object.material as THREE.Material).clone(),
-          entries: new Map(),
-          chunks: [],
-          slot: new Map(),
-          needsLayout: false,
-        };
-        batches.set(key, batch);
-      }
-
-      // `admit` is called right after attachment; make the world matrix current
-      // without waiting for the renderer (and without one in tests).
-      object.updateWorldMatrix(true, false);
-
-      // Fill the newest chunk first: a load appends in document order, so only
-      // the tail chunk is ever partly full.
-      let chunk = batch.chunks.at(-1);
-      let chunkIndex = batch.chunks.length - 1;
-      if (!chunk || chunk.ids.length >= chunkSize) {
-        chunk = makeChunk(batch);
-        batch.chunks.push(chunk);
-        chunkIndex = batch.chunks.length - 1;
-      }
-
-      reserve(chunk, chunk.ids.length + 1, chunkSize);
-      const index = chunk.ids.length;
-      chunk.ids.push(id);
-      chunk.proxies.push(object);
-      writeSlot(chunk, index, object.matrixWorld);
-      batch.slot.set(id, { chunk: chunkIndex, index });
-      batch.entries.set(id, object);
-      // Only worth a spatial pass once the group needs more than one chunk.
-      if (batch.entries.size > chunkSize) batch.needsLayout = true;
-      // Off the rendered layer, not out of the graph: raycasting, bounds,
-      // framing and export all still see it.
-      object.layers.set(BATCH_PROXY_LAYER);
-      membership.set(id, batch);
-      publish(chunk);
+      const admitted: string[] = [];
+      let subIndex = 0;
+      object.traverse((child) => {
+        if (!affordable(child)) return;
+        const subId = `${id}\0${subIndex++}`;
+        if (admitMesh(subId, child)) admitted.push(subId);
+      });
+      if (admitted.length === 0) return false;
+      subIds.set(id, admitted);
       return true;
     },
 
     exclude(id: string): void {
-      releaseMember(id);
+      releaseObject(id);
     },
 
     detach(id: string): void {
-      releaseMember(id);
+      releaseObject(id);
     },
 
     markDirty(object: THREE.Object3D): void {

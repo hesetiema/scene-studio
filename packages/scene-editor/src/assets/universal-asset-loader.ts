@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { AssetError, AssetErrorCode } from "./asset-error";
+import { disposeAssetScene } from "./asset-dispose";
 import { assetFormatHint } from "./format";
 import { collectMaterialVariants } from "./material-variants";
 import type { LoadedAsset } from "./asset-cache";
@@ -223,10 +224,8 @@ export function createUniversalAssetLoader(options: UniversalAssetLoaderOptions 
       scene: rootObject,
       metadata,
       dispose: () => {
-        (rootObject as { dispose?: () => void }).dispose?.();
-        if (dracoLoaderInstance) {
-          (dracoLoaderInstance as { dispose?: () => void }).dispose?.();
-        }
+        // Shared dracoLoaderInstance lives on the cached loader closure, not per asset.
+        disposeAssetScene(rootObject, asset.variants);
       },
     };
     if (animations && animations.length > 0) {

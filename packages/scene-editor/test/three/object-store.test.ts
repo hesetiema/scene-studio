@@ -610,3 +610,99 @@ describe("teardown", () => {
     expect(store.size).toBe(0);
   });
 });
+
+describe("material texture overrides", () => {
+  it("applies normalScale and textureRepeat without mutating the source asset texture", async () => {
+    const baseTex = new THREE.Texture();
+    const baseMat = new THREE.MeshStandardMaterial({ map: baseTex });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), baseMat);
+    const root = new THREE.Group();
+    root.add(mesh);
+
+    const { cache } = cacheFor({ a1: { scene: root, animations: [] } });
+    const { store } = makeStore({ assetCache: cache });
+    await store.add(sceneObject({ id: "a", assetId: "a1" }));
+
+    store.setMaterial("a", { normalScale: 0.4, textureRepeat: [3, 2] });
+
+    const mounted = store.get("a")!.children[0] as THREE.Mesh;
+    const overridden = mounted.material as THREE.MeshStandardMaterial;
+    expect(overridden.normalScale.toArray()).toEqual([0.4, 0.4]);
+    expect(overridden.map).not.toBe(baseTex);
+    expect(overridden.map!.repeat.toArray()).toEqual([3, 2]);
+    expect(overridden.map!.wrapS).toBe(THREE.RepeatWrapping);
+    // Source asset texture must stay untouched for other instances.
+    expect(baseTex.repeat.toArray()).toEqual([1, 1]);
+
+    const cloneDispose = vi.spyOn(overridden.map!, "dispose");
+    store.setMaterial("a", undefined);
+    expect(cloneDispose).toHaveBeenCalledTimes(1);
+    expect(mounted.material).toBe(baseMat);
+  });
+
+  it("loads map, roughnessMap, and normalMap with expected color spaces and notifies render", async () => {
+    const textures = new Map<string, { tex: THREE.Texture; colorSpace: THREE.ColorSpace }>();
+    const onTextureReady = vi.fn();
+    const loadTexture = vi.fn(async (assetId: string, colorSpace: THREE.ColorSpace) => {
+      const tex = new THREE.Texture();
+      tex.colorSpace = colorSpace;
+      textures.set(assetId, { tex, colorSpace });
+      return tex;
+    });
+
+    const { store } = makeStore({ loadTexture, onTextureReady });
+    await store.add(sceneObject({ id: "box", type: "primitive", geometry: { kind: "box" } }));
+
+    store.setMaterial("box", {
+      map: "albedo-tex",
+      roughnessMap: "rough-tex",
+      normalMap: "norm-tex",
+      normalScale: 0.75,
+      textureRepeat: [2, 4],
+    });
+
+    await vi.waitFor(() => expect(onTextureReady).toHaveBeenCalledTimes(3));
+
+    const mat = (store.get("box") as THREE.Mesh).material as THREE.MeshStandardMaterial;
+    expect(mat.map).toBe(textures.get("albedo-tex")!.tex);
+    expect(mat.roughnessMap).toBe(textures.get("rough-tex")!.tex);
+    expect(mat.normalMap).toBe(textures.get("norm-tex")!.tex);
+    expect(textures.get("albedo-tex")!.colorSpace).toBe(THREE.SRGBColorSpace);
+    expect(textures.get("rough-tex")!.colorSpace).toBe(THREE.NoColorSpace);
+    expect(textures.get("norm-tex")!.colorSpace).toBe(THREE.NoColorSpace);
+    expect(mat.normalScale.toArray()).toEqual([0.75, 0.75]);
+    expect(mat.map!.repeat.toArray()).toEqual([2, 4]);
+
+    const mapDispose = vi.spyOn(mat.map!, "dispose");
+    const roughDispose = vi.spyOn(mat.roughnessMap!, "dispose");
+    const normDispose = vi.spyOn(mat.normalMap!, "dispose");
+    store.clear();
+    expect(mapDispose).toHaveBeenCalledTimes(1);
+    expect(roughDispose).toHaveBeenCalledTimes(1);
+    expect(normDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("disposes stale async textures if the override is cleared before load finishes", async () => {
+    let resolveTex!: (tex: THREE.Texture) => void;
+    const onTextureReady = vi.fn();
+    const { store } = makeStore({
+      loadTexture: () =>
+        new Promise<THREE.Texture>((resolve) => {
+          resolveTex = resolve;
+        }),
+      onTextureReady,
+    });
+    await store.add(sceneObject({ id: "box", type: "primitive", geometry: { kind: "box" } }));
+
+    store.setMaterial("box", { map: "slow-tex" });
+    store.setMaterial("box", undefined);
+
+    const lateTex = new THREE.Texture();
+    const dispose = vi.spyOn(lateTex, "dispose");
+    resolveTex(lateTex);
+    await Promise.resolve();
+
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(onTextureReady).not.toHaveBeenCalled();
+  });
+});

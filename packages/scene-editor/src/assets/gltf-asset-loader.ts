@@ -1,4 +1,5 @@
 import { AssetError, AssetErrorCode, describeAsset } from "./asset-error";
+import { disposeAssetScene } from "./asset-dispose";
 import { assetFormatHint } from "./format";
 import type { AssetLoadContext, AssetLoadProgress, LoadedAsset } from "./asset-cache";
 
@@ -152,9 +153,7 @@ export function createGltfAssetLoader(options: GltfAssetLoaderOptions) {
     const asset: LoadedAsset = {
       scene: root,
       dispose: () => {
-        // three GLTFLoader has no dispose; the runtime disposes geometries/materials
-        // when the owning object is removed. Here we only guard optional hooks.
-        (root as { dispose?: () => void }).dispose?.();
+        disposeAssetScene(root);
       },
     };
     if (sceneData.animations && sceneData.animations.length > 0) {

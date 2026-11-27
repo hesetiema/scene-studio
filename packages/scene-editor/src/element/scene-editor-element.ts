@@ -278,9 +278,16 @@ export class SceneEditorElement extends HTMLElement {
           }),
         )
       : undefined;
+    const resolveAsset = options?.assetResolver
+      ? async (assetId: string): Promise<string> => {
+          const resolved = await options.assetResolver!.resolve(assetId);
+          return typeof resolved === "string" ? resolved : resolved.href;
+        }
+      : undefined;
     return new ThreeRuntime({
       canvas,
       ...(assetCache ? { assetCache } : {}),
+      ...(resolveAsset ? { resolveAsset } : {}),
       ...(options?.environmentPreset ? { environmentPreset: options.environmentPreset } : {}),
       ...(options?.interactive === undefined ? {} : { interactive: options.interactive }),
       ...(options?.instancing === undefined ? {} : { instancing: options.instancing }),
@@ -1733,9 +1740,47 @@ export class SceneEditorElement extends HTMLElement {
     signal: AbortSignal,
   ): void {
     // Click-to-select (P2-T7): pick on canvas click, empty → clear.
+    // Ignore clicks that followed an orbit/gizmo pointer drag so releasing a
+    // camera drag over a mesh does not accidentally change the selection.
     // Shift / Ctrl / Cmd makes the click additive (toggle), matching the
     // facade's multi-select surface (`add` / `remove` / `toggle`).
+    const CLICK_DRAG_THRESHOLD_PX = 5;
+    let pointerDown: { x: number; y: number; moved: boolean } | null = null;
+    canvas.addEventListener(
+      "pointerdown",
+      (event: PointerEvent) => {
+        pointerDown = { x: event.clientX, y: event.clientY, moved: false };
+      },
+      { signal, passive: true },
+    );
+    canvas.addEventListener(
+      "pointermove",
+      (event: PointerEvent) => {
+        if (!pointerDown || pointerDown.moved) return;
+        if (
+          Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) >
+          CLICK_DRAG_THRESHOLD_PX
+        ) {
+          pointerDown.moved = true;
+        }
+      },
+      { signal, passive: true },
+    );
+    canvas.addEventListener(
+      "pointercancel",
+      () => {
+        pointerDown = null;
+      },
+      { signal, passive: true },
+    );
     const onClick = (event: MouseEvent): void => {
+      const dragged =
+        pointerDown !== null &&
+        (pointerDown.moved ||
+          Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) >
+            CLICK_DRAG_THRESHOLD_PX);
+      pointerDown = null;
+      if (dragged) return;
       // A viewer has no selection at all — orbit is its only pointer verb.
       if (this.mode === "viewer") return;
       // `disable-tap` keeps orbit/zoom but never turns a click into a selection.

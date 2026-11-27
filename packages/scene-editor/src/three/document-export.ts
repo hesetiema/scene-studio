@@ -9,6 +9,33 @@ export interface DocumentObjectSource {
   getObjectById(id: string): THREE.Object3D | null | undefined;
 }
 
+/** True when `node` is `candidate` itself or an ancestor of it. */
+function isAncestor(node: THREE.Object3D, candidate: THREE.Object3D): boolean {
+  let current: THREE.Object3D | null = candidate;
+  while (current) {
+    if (current === node) return true;
+    current = current.parent;
+  }
+  return false;
+}
+
+/**
+ * Clone one document object's own subtree (preserving internal asset meshes
+ * while skipping child document objects that will be cloned and attached
+ * separately under their `parentId`).
+ */
+function cloneOwnSubtree(
+  node: THREE.Object3D,
+  docRoots: ReadonlySet<THREE.Object3D>,
+): THREE.Object3D {
+  const copy = node.clone(false);
+  for (const child of node.children) {
+    if (docRoots.has(child)) continue;
+    copy.add(cloneOwnSubtree(child, docRoots));
+  }
+  return copy;
+}
+
 /**
  * Clone the document into one detached group, with **document** transforms.
  *
@@ -27,14 +54,32 @@ export function createDocumentGroup(
   const group = new THREE.Group();
   group.name = sanitizeName(doc.sceneId, "scene");
 
+  const docRoots = new Set<THREE.Object3D>();
+  for (const dto of doc.objects) {
+    const root = source.getObjectById(dto.id);
+    if (root) docRoots.add(root);
+  }
+
+  const clones = new Map<string, THREE.Object3D>();
   for (const dto of doc.objects) {
     const root = source.getObjectById(dto.id);
     if (!root) continue;
-    const clone = root.clone(true);
+    const clone = cloneOwnSubtree(root, docRoots);
     clone.position.set(dto.position[0], dto.position[1], dto.position[2]);
     clone.rotation.set(dto.rotation[0], dto.rotation[1], dto.rotation[2]);
     clone.scale.set(dto.scale[0], dto.scale[1], dto.scale[2]);
-    group.add(clone);
+    clones.set(dto.id, clone);
+  }
+
+  for (const dto of doc.objects) {
+    const clone = clones.get(dto.id);
+    if (!clone) continue;
+    const parent = dto.parentId === undefined ? undefined : clones.get(dto.parentId);
+    if (parent !== undefined && parent !== clone && !isAncestor(clone, parent)) {
+      parent.add(clone);
+    } else {
+      group.add(clone);
+    }
   }
 
   group.updateMatrixWorld(true);

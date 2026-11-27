@@ -39,6 +39,13 @@ const IGNORED_MATERIAL_KEYS: ReadonlySet<string> = new Set([
 export const BATCH_PROXY_LAYER = 1;
 
 /**
+ * Optional `userData` key set on static glTF sub-meshes (`${assetId}#${index}`)
+ * so repeated instances of the same asset share a deterministic geometry key
+ * even though glTF `BufferGeometry` has no declarative `parameters`.
+ */
+export const ASSET_MESH_KEY = "sceneAssetMeshKey";
+
+/**
  * Content key for a material, or `null` when it cannot be fingerprinted with
  * certainty.
  *
@@ -156,7 +163,10 @@ export function affordable(object: THREE.Object3D): object is THREE.Mesh {
  * when either side refuses to be fingerprinted.
  */
 export function contentKey(mesh: THREE.Mesh): string | null {
-  const geometry = geometryKey(mesh.geometry);
+  const assetKey = mesh.userData[ASSET_MESH_KEY];
+  const geometry =
+    geometryKey(mesh.geometry) ??
+    (typeof assetKey === "string" && assetKey.length > 0 ? `asset:${assetKey}` : null);
   if (geometry === null) return null;
   const material = mesh.material as THREE.Material | undefined;
   if (Array.isArray(material) || !material) return null;

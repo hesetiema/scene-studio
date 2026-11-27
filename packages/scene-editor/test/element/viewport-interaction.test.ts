@@ -86,4 +86,48 @@ describe("SceneEditorElement viewport interaction", () => {
       expect.objectContaining({ detail: { ids: ["box-2"] } }),
     );
   });
+
+  it("ignores click after an orbit pointer drag (> 5px)", async () => {
+    const { el, fake } = await setup();
+    el.selectObject("box-1");
+    fake.calls.pick.length = 0;
+    fake.calls.clearSelection = 0;
+    fake.pickResult = null;
+
+    const canvas = el.querySelector("canvas")!;
+    canvas.dispatchEvent(new MouseEvent("pointerdown", { clientX: 100, clientY: 100, bubbles: true }));
+    canvas.dispatchEvent(new MouseEvent("pointermove", { clientX: 130, clientY: 105, bubbles: true }));
+    canvas.dispatchEvent(new MouseEvent("click", { clientX: 130, clientY: 105, bubbles: true }));
+
+    expect(fake.calls.pick).toEqual([]);
+    expect(fake.calls.clearSelection).toBe(0);
+    expect(el.selectedIds).toEqual(["box-1"]);
+  });
+
+  it("treats a drag that returns near the origin as a drag, not a click", async () => {
+    const { el, fake } = await setup();
+    fake.pickResult = "box-2";
+
+    const canvas = el.querySelector("canvas")!;
+    canvas.dispatchEvent(new MouseEvent("pointerdown", { clientX: 50, clientY: 50, bubbles: true }));
+    canvas.dispatchEvent(new MouseEvent("pointermove", { clientX: 90, clientY: 50, bubbles: true }));
+    canvas.dispatchEvent(new MouseEvent("pointermove", { clientX: 51, clientY: 50, bubbles: true }));
+    canvas.dispatchEvent(new MouseEvent("click", { clientX: 51, clientY: 50, bubbles: true }));
+
+    expect(fake.calls.pick).toEqual([]);
+    expect(el.selectedIds).toEqual([]);
+  });
+
+  it("still picks when pointerdown→click movement stays within threshold", async () => {
+    const { el, fake } = await setup();
+    fake.pickResult = "box-2";
+
+    const canvas = el.querySelector("canvas")!;
+    canvas.dispatchEvent(new MouseEvent("pointerdown", { clientX: 50, clientY: 50, bubbles: true }));
+    canvas.dispatchEvent(new MouseEvent("pointermove", { clientX: 52, clientY: 51, bubbles: true }));
+    canvas.dispatchEvent(new MouseEvent("click", { clientX: 52, clientY: 51, bubbles: true }));
+
+    expect(fake.calls.pick).toEqual([[52, 51]]);
+    expect(el.selectedIds).toEqual(["box-2"]);
+  });
 });

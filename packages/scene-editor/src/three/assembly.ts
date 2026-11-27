@@ -289,6 +289,8 @@ export function createRigSet(context: AssemblyContext): RigSet {
     assetCache: options.assetCache ?? null,
     batcher,
     resources,
+    ...(options.resolveAsset ? { resolveAsset: options.resolveAsset } : {}),
+    onTextureReady: () => hooks.render(),
     ...(options.objectFactories === undefined
       ? {}
       : { objectFactories: options.objectFactories }),
