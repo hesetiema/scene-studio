@@ -14,6 +14,8 @@ import { expect, test } from "@playwright/test";
  * this spec never touches the network.
  */
 
+test.setTimeout(60_000);
+
 const DRACO_MODEL = "/assets/tri-draco.glb";
 const LOCAL_PAYLOADS = "/decoders/";
 
@@ -56,7 +58,7 @@ async function probe(
     // Wait for a definitive signal (load or error) instead of a fixed 3 s:
     // under a fully parallel e2e run the Draco wasm fetch sometimes took
     // longer than that, flaking both cases at random.
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + 30_000;
     while (Date.now() < deadline && errors.length === 0 && !loadedInCallback) {
       await wait(100);
     }

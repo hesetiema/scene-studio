@@ -22,6 +22,13 @@ declare global {
         from: { position: number[]; rotation: number[]; scale: number[] },
         to: { position: number[]; rotation: number[]; scale: number[] },
       ) => void;
+      applyBatchTransform: (
+        transforms: readonly {
+          id: string;
+          from: { position: number[]; rotation: number[]; scale: number[] };
+          to: { position: number[]; rotation: number[]; scale: number[] };
+        }[],
+      ) => void;
       undo: () => void;
       redo: () => void;
       requestSave: () => void;
@@ -97,4 +104,58 @@ test("stale revision save → structured conflict, no silent overwrite", async (
   expect(conflict.local.revision).toBe(0);
   // local not silently overwritten
   await expect.poll(() => page.evaluate(() => window.__editor.revision)).toBe(0);
+});
+
+test("multi-object batch transform → single atomic undo/redo step", async ({ page }) => {
+  await bootEditor(page);
+
+  await page.evaluate(() => {
+    window.__editor.applyBatchTransform([
+      {
+        id: "box-1",
+        from: { position: [0, 0.5, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        to: { position: [2, 0.5, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      },
+      {
+        id: "box-2",
+        from: { position: [2, 0.5, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        to: { position: [4, 0.5, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      },
+    ]);
+  });
+
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window.__editor.getDocument().objects as Array<{ id: string; position: number[] }>)
+          .filter((o) => o.id === "box-1" || o.id === "box-2")
+          .map((o) => o.position[0]),
+      ),
+    )
+    .toEqual([2, 4]);
+
+  // One undo restores both objects atomically.
+  await page.evaluate(() => window.__editor.undo());
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window.__editor.getDocument().objects as Array<{ id: string; position: number[] }>)
+          .filter((o) => o.id === "box-1" || o.id === "box-2")
+          .map((o) => o.position[0]),
+      ),
+    )
+    .toEqual([0, 2]);
+  await expect.poll(() => page.evaluate(() => window.__editor.dirty)).toBe(false);
+
+  // One redo reapplies both objects.
+  await page.evaluate(() => window.__editor.redo());
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window.__editor.getDocument().objects as Array<{ id: string; position: number[] }>)
+          .filter((o) => o.id === "box-1" || o.id === "box-2")
+          .map((o) => o.position[0]),
+      ),
+    )
+    .toEqual([2, 4]);
 });

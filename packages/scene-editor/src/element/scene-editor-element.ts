@@ -965,6 +965,12 @@ export class SceneEditorElement extends HTMLElement {
     this.#requireEditor().applyTransform(id, from, to);
   }
 
+  applyBatchTransform(
+    transforms: readonly { id: string; from: Transform; to: Transform }[],
+  ): void {
+    this.#requireEditor().applyBatchTransform(transforms);
+  }
+
   addObject(dto: SceneObjectDTO): Promise<void> {
     return this.#requireEditor().addObject(dto);
   }
