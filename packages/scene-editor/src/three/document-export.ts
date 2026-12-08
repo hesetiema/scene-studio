@@ -7,6 +7,11 @@ export type DocumentExportFormat = "glb" | "gltf" | "obj";
 /** Anything that resolves a document object id to its live root. */
 export interface DocumentObjectSource {
   getObjectById(id: string): THREE.Object3D | null | undefined;
+  /**
+   * Optional lookup for a mesh's pre-override material when a preview display
+   * mode (wireframe / xray / normal / clay) is active on the live scene.
+   */
+  getOriginalMaterial?(mesh: THREE.Mesh): THREE.Material | THREE.Material[] | undefined;
 }
 
 /** True when `node` is `candidate` itself or an ancestor of it. */
@@ -27,11 +32,18 @@ function isAncestor(node: THREE.Object3D, candidate: THREE.Object3D): boolean {
 function cloneOwnSubtree(
   node: THREE.Object3D,
   docRoots: ReadonlySet<THREE.Object3D>,
+  getOriginalMaterial?: DocumentObjectSource["getOriginalMaterial"],
 ): THREE.Object3D {
   const copy = node.clone(false);
+  if ((node as THREE.Mesh).isMesh === true && getOriginalMaterial) {
+    const original = getOriginalMaterial(node as THREE.Mesh);
+    if (original !== undefined) {
+      (copy as THREE.Mesh).material = original;
+    }
+  }
   for (const child of node.children) {
     if (docRoots.has(child)) continue;
-    copy.add(cloneOwnSubtree(child, docRoots));
+    copy.add(cloneOwnSubtree(child, docRoots, getOriginalMaterial));
   }
   return copy;
 }
@@ -61,10 +73,11 @@ export function createDocumentGroup(
   }
 
   const clones = new Map<string, THREE.Object3D>();
+  const getOriginalMaterial = source.getOriginalMaterial?.bind(source);
   for (const dto of doc.objects) {
     const root = source.getObjectById(dto.id);
     if (!root) continue;
-    const clone = cloneOwnSubtree(root, docRoots);
+    const clone = cloneOwnSubtree(root, docRoots, getOriginalMaterial);
     clone.position.set(dto.position[0], dto.position[1], dto.position[2]);
     clone.rotation.set(dto.rotation[0], dto.rotation[1], dto.rotation[2]);
     clone.scale.set(dto.scale[0], dto.scale[1], dto.scale[2]);

@@ -55,6 +55,8 @@ export interface GizmoRig {
   setMode(mode: TransformMode): void;
   setSpace(space: TransformSpace): void;
   setSnap(snap: TransformSnap): void;
+  /** Temporarily pause/resume gizmo pointer handling without clearing selection. */
+  setEnabled(enabled: boolean): void;
   /** Re-attach (or detach) the gizmo after a selection change. */
   syncSelection(object: THREE.Object3D | null): void;
   dispose(): void;
@@ -71,6 +73,7 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
   let mode = options.initialMode;
   let space: TransformSpace = options.initialSpace ?? "world";
   let snap: TransformSnap = {};
+  let enabled = true;
   let resolved = false;
 
   const applySnap = (target: GizmoControls | null, next: TransformSnap): void => {
@@ -120,6 +123,7 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
         next.setMode?.(mode);
         next.setSpace?.(space);
         applySnap(next, snap);
+        if ("enabled" in next) next.enabled = enabled;
         const helper = next.getHelper?.() ?? (next as unknown as THREE.Object3D);
         if ((helper as THREE.Object3D | undefined)?.isObject3D) {
           const object3d = helper as THREE.Object3D;
@@ -166,6 +170,12 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
     setSnap(next: TransformSnap): void {
       snap = { ...snap, ...next };
       applySnap(controls, next);
+    },
+    setEnabled(next: boolean): void {
+      enabled = next;
+      if (controls && "enabled" in controls) {
+        controls.enabled = next;
+      }
     },
     syncSelection(object: THREE.Object3D | null): void {
       if (!binding) return;

@@ -45,6 +45,8 @@ export interface DisplayRig {
    * `setInstancing`). No-op in `"studio"`.
    */
   refresh(): void;
+  /** Pre-override material for `mesh`, when a non-studio display mode is active. */
+  originalMaterial(mesh: THREE.Mesh): THREE.Material | THREE.Material[] | undefined;
   /** Restore every original material and drop the overrides. */
   dispose(): void;
 }
@@ -133,6 +135,9 @@ export function createDisplayRig(options: DisplayRigOptions): DisplayRig {
     refresh(): void {
       if (mode === "studio") return;
       apply();
+    },
+    originalMaterial(mesh: THREE.Mesh): THREE.Material | THREE.Material[] | undefined {
+      return mode === "studio" ? undefined : originals.get(mesh);
     },
     dispose(): void {
       mode = "studio";

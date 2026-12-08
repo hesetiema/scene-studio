@@ -123,4 +123,25 @@ describe("createDocumentGroup", () => {
     expect(exported.children).toHaveLength(1);
     expect(exported.children[0]!.name).toBe("orphan");
   });
+
+  it("restores pre-display-mode materials when getOriginalMaterial is supplied", () => {
+    const originalMat = new THREE.MeshStandardMaterial({ color: 0xff0000 });
+    const overrideMat = new THREE.MeshStandardMaterial({ wireframe: true });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), overrideMat);
+    mesh.name = "styled-box";
+
+    const doc = sceneDocument({
+      objects: [sceneObject({ id: "b", name: "styled-box" })],
+    });
+
+    const exported = createDocumentGroup(doc, {
+      getObjectById: (id) => (id === "b" ? mesh : undefined),
+      getOriginalMaterial: (m) => (m === mesh ? originalMat : undefined),
+    });
+
+    const clonedMesh = exported.children[0] as THREE.Mesh;
+    expect(clonedMesh.material).toBe(originalMat);
+    // Live mesh keeps its preview override untouched (no viewport flicker).
+    expect(mesh.material).toBe(overrideMat);
+  });
 });

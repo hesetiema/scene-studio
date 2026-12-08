@@ -22,6 +22,7 @@ import type {
   Transform,
 } from "../runtime/runtime-contract";
 import { TypedEventBus } from "../runtime/typed-event-bus";
+import { SceneEditorError, SceneErrorCode } from "../core/events/errors";
 import type { RendererHandle } from "./renderer-handle";
 import { resolveRenderer, type RendererFactory } from "./resolve-renderer";
 import type { Picker } from "./picker";
@@ -213,6 +214,8 @@ export class ThreeRuntime implements RuntimeContract {
   /** Authoring chrome on/off (gizmo). Viewers run with `false`. */
   #interactive: boolean;
   #disposed = false;
+  /** True while `exportScene()` or `exportDocument()` is in flight. */
+  #exporting = false;
   /** Kept so the gizmo can be re-mounted after `setInteractive(true)`. */
   readonly #gizmoFactory: ThreeRuntimeOptions["transformControlsFactory"];
   /** Content radius cache for clip planes; invalidated on graph edits. */
@@ -891,6 +894,11 @@ export class ThreeRuntime implements RuntimeContract {
     });
   }
 
+  /** True while `exportScene()` or `exportDocument()` is in flight. */
+  get exporting(): boolean {
+    return this.#exporting;
+  }
+
   /**
    * Export the **document** objects (not the viewport helpers) as GLB or
    * `.gltf` JSON. Roots are passed as-is: their live transforms already mirror
@@ -900,18 +908,20 @@ export class ThreeRuntime implements RuntimeContract {
    * proxy mesh that the exporter walks is still there, visible and complete.
    */
   async exportScene(options: { binary?: boolean } = {}): Promise<ArrayBuffer | string> {
-    const { GLTFExporter } = await import("three/examples/jsm/exporters/GLTFExporter.js");
-    const roots = this.#objects.list();
-    const exporter = new GLTFExporter();
-    const result = await new Promise<unknown>((resolve, reject) => {
-      exporter.parse(
-        roots,
-        (output) => resolve(output),
-        (error) => reject(error),
-        { binary: options.binary ?? true },
-      );
+    return this.#withExportLock(async () => {
+      const { GLTFExporter } = await import("three/examples/jsm/exporters/GLTFExporter.js");
+      const roots = this.#objects.list();
+      const exporter = new GLTFExporter();
+      const result = await new Promise<unknown>((resolve, reject) => {
+        exporter.parse(
+          roots,
+          (output) => resolve(output),
+          (error) => reject(error),
+          { binary: options.binary ?? true },
+        );
+      });
+      return result instanceof ArrayBuffer ? result : JSON.stringify(result, null, 2);
     });
-    return result instanceof ArrayBuffer ? result : JSON.stringify(result, null, 2);
   }
 
   /**
@@ -920,13 +930,37 @@ export class ThreeRuntime implements RuntimeContract {
    * `exportScene()` above walks the live roots, which is right for "what I am
    * looking at" and wrong for "what I saved": preview offsets and display-mode
    * materials live on those same objects. This one re-applies the stored
-   * transforms onto clones (`createDocumentGroup`) before serializing.
+   * transforms and original (pre-display-mode) materials onto clones
+   * (`createDocumentGroup`) before serializing.
    */
   async exportDocument(
     doc: SceneDocument,
     options: { format?: "glb" | "gltf" | "obj" } = {},
   ): Promise<Blob> {
-    return exportDocumentBlob(doc, this, options.format ?? "glb");
+    return this.#withExportLock(() =>
+      exportDocumentBlob(
+        doc,
+        {
+          getObjectById: (id) => this.getObjectById(id),
+          getOriginalMaterial: (mesh) => this.#display.originalMaterial(mesh),
+        },
+        options.format ?? "glb",
+      ),
+    );
+  }
+
+  async #withExportLock<T>(work: () => Promise<T>): Promise<T> {
+    if (this.#exporting) {
+      throw new SceneEditorError(SceneErrorCode.Lifecycle, "Export is already in progress");
+    }
+    this.#exporting = true;
+    this.#gizmo.setEnabled(false);
+    try {
+      return await work();
+    } finally {
+      this.#exporting = false;
+      this.#gizmo.setEnabled(true);
+    }
   }
 
   /** Swap the built-in studio IBL (model-viewer `environment-image` parity). */

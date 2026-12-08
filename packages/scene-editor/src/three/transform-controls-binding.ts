@@ -12,6 +12,8 @@ export interface TransformControlsLike {
   removeEventListener?(type: string, listener?: (event: { object?: Object3D | unknown }) => void): void;
   attach(object: Object3D): void;
   detach(): void;
+  /** Optional: enable/disable pointer interaction without detaching selection. */
+  enabled?: boolean;
   /** Optional: translate / rotate / scale tool switch (real TransformControls has it). */
   setMode?(mode: "translate" | "rotate" | "scale"): void;
   /** Optional: world / local coordinate space switch. */
@@ -65,6 +67,7 @@ export function createTransformControlsBinding(
   let from: TransformSnapshot | null = null;
 
   const onMouseDown = (): void => {
+    if (controls.enabled === false) return;
     const obj = selected ?? getSelectedObject();
     if (!obj) {
       from = null;
