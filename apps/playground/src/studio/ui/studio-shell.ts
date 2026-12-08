@@ -50,6 +50,39 @@ const MODE_BY_SHORTCUT: Record<string, DisplayMode> = {
   "5": "clay",
 };
 
+/** Controls that mutate the document/scene graph or start another export. */
+const EXPORT_LOCKED_SELECTORS = [
+  "#btn-export-glb",
+  "#btn-export-obj",
+  "#btn-save",
+  "#btn-undo",
+  "#btn-redo",
+  "#btn-remote",
+  "#btn-home",
+  "#model-select",
+  "#btn-upload",
+  "#btn-url",
+  "#mode-viewer",
+  "#mode-editor",
+  "#btn-add-box",
+  "#btn-duplicate",
+  "#btn-delete",
+  "#parent-select",
+  "#gizmo-t",
+  "#gizmo-r",
+  "#gizmo-s",
+  "#gizmo-none",
+  "#material-color",
+  "#material-opacity",
+  "#material-metalness",
+  "#material-roughness",
+  "#btn-material-apply",
+  "#btn-material-reset",
+  "#variant-select",
+  "#morph-select",
+  "#morph-slider",
+] as const;
+
 /**
  * Composition root for the host chrome.
  *
@@ -78,6 +111,7 @@ export class StudioShell {
   readonly #panels: Panel[];
   readonly #dropZone: DropZone;
   readonly #disposers: Array<() => void> = [];
+  #exporting = false;
 
   constructor(options: StudioShellOptions) {
     this.#options = options;
@@ -129,6 +163,7 @@ export class StudioShell {
       hud: options.hud,
       history: options.history,
       simulateRemote: options.simulateRemote,
+      onExportStateChange: (exporting) => this.setExporting(exporting),
     });
 
     this.chrome = new ChromePanel();
@@ -183,6 +218,34 @@ export class StudioShell {
     this.cameraPanel.syncAfterLoad();
   }
 
+  /** True while a model export is in flight. */
+  get exporting(): boolean {
+    return this.#exporting;
+  }
+
+  /** Lock/unlock mutually exclusive editing & scene-switching controls during export. */
+  setExporting(exporting: boolean): void {
+    if (this.#exporting === exporting) return;
+    this.#exporting = exporting;
+    if (exporting) document.body.dataset.exporting = "true";
+    else delete document.body.dataset.exporting;
+
+    this.#dropZone.setDisabled(exporting);
+
+    for (const selector of EXPORT_LOCKED_SELECTORS) {
+      const control = document.querySelector<
+        HTMLButtonElement | HTMLInputElement | HTMLSelectElement
+      >(selector);
+      if (control) control.disabled = exporting;
+    }
+
+    if (!exporting) {
+      // Restore selection/asset-driven disabled states accurately after unlock.
+      this.objectPanel.refresh();
+      this.variantPanel.refresh();
+    }
+  }
+
   /** Reflect the loaded preset in the model `<select>` (custom files keep the last option). */
   selectModelOption(value: string | null): void {
     this.model.selectModelOption(value);
@@ -223,6 +286,6 @@ export class StudioShell {
   }
 
   #whenEditing(run: () => void): void {
-    if (this.modeSwitch.mode === "editor") run();
+    if (this.modeSwitch.mode === "editor" && !this.#exporting) run();
   }
 }

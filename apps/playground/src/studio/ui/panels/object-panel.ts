@@ -76,24 +76,16 @@ export class ObjectPanel extends BasePanel {
     parentSelect.value = selected?.parentId ?? "";
   }
 
-  /** `addObject` with a copied DTO: same asset/geometry, new id, nudged aside. */
+  /** `cloneObject` with an offset: deep-copies the selected object and its whole subtree. */
   async duplicate(): Promise<void> {
     const doc = this.#document();
     const source = this.#selected(doc);
     if (!doc || !source) return;
 
-    const id = uniqueId(doc.objects, `${source.id}-copy`);
-    const copy: SceneObjectDTO = {
-      ...structuredClone(source),
-      id,
-      name: `${source.name} 副本`,
-      position: [source.position[0] + 0.7, source.position[1], source.position[2] + 0.7],
-    };
-
     try {
-      await this.#options.el.addObject(copy);
+      const id = await this.#options.el.cloneObject(source.id, { offset: [0.7, 0, 0.7] });
       this.#options.el.select([id]);
-      this.#options.hud.showToast(`已复制为「${copy.name}」`);
+      this.#options.hud.showToast(`已复制「${source.name}」`);
     } catch (error) {
       this.#options.hud.showToast(errorText(error, "复制失败"));
     } finally {

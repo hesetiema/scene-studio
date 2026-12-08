@@ -11,11 +11,14 @@ export interface DocumentPanelOptions {
   history: HistoryCoordinator;
   /** 演练 `applyRemote`：模拟另一个客户端提交了新修订。 */
   simulateRemote: () => Promise<void>;
+  /** Notify the host shell when an async model export starts/finishes. */
+  onExportStateChange?: (exporting: boolean) => void;
 }
 
 /** Save / history / snapshot / export / remote-sync actions. */
 export class DocumentPanel extends BasePanel {
   readonly #options: DocumentPanelOptions;
+  #exporting = false;
 
   constructor(options: DocumentPanelOptions) {
     super();
@@ -44,11 +47,17 @@ export class DocumentPanel extends BasePanel {
   }
 
   async #export(format: ExportFormat): Promise<void> {
+    if (this.#exporting) return;
+    this.#exporting = true;
+    this.#options.onExportStateChange?.(true);
     try {
       const filename = await exportDocument(this.#options.el, format);
       this.#options.hud.showToast(`已导出：${filename}`);
     } catch (error) {
       this.#options.hud.showToast(error instanceof Error ? error.message : "导出失败");
+    } finally {
+      this.#exporting = false;
+      this.#options.onExportStateChange?.(false);
     }
   }
 }

@@ -103,6 +103,7 @@ export class HistoryCoordinator {
   }
 
   undo(): boolean {
+    if (this.#el.exporting) return false;
     for (const scope of this.#recencyOrder()) {
       if (scope === "viewer" && this.#undoViewer()) return this.#record("viewer");
       if (scope === "document" && this.#undoDocument()) return this.#record("document");
@@ -112,6 +113,7 @@ export class HistoryCoordinator {
   }
 
   redo(): boolean {
+    if (this.#el.exporting) return false;
     while (this.#redoOrder.length > 0) {
       const scope = this.#redoOrder.pop();
       if (scope === "viewer" && this.#redoViewer()) return true;

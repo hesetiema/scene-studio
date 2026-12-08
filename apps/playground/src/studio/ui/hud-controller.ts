@@ -16,6 +16,10 @@ export class HUDController {
   private frameCount = 0;
   private lastFpsTime = performance.now();
   private fpsRafId: number | null = null;
+  private fpsEnabled = true;
+  private fpsStarted = false;
+  private fpsEl: Element | null = null;
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
   /** Unresolved save conflict, if any (`remote` = the server's revision). */
   private conflict: { local: number; remote: number } | null = null;
 
@@ -75,9 +79,13 @@ export class HUDController {
   showToast(msg: string): void {
     const toast = document.querySelector("#toast") as HTMLElement | null;
     if (!toast) return;
+    if (this.toastTimer !== null) clearTimeout(this.toastTimer);
     toast.textContent = msg;
     toast.classList.add("visible");
-    setTimeout(() => toast.classList.remove("visible"), 2500);
+    this.toastTimer = setTimeout(() => {
+      toast.classList.remove("visible");
+      this.toastTimer = null;
+    }, 2500);
   }
 
   /** Update right-panel telemetry (name, format, mesh/poly/vert counts, bounds). */
@@ -152,31 +160,65 @@ export class HUDController {
     }
   }
 
+  /** Pause/resume the FPS loop (e.g. off in viewer mode where the footer is hidden). */
+  setFpsEnabled(enabled: boolean): void {
+    if (this.fpsEnabled === enabled) return;
+    this.fpsEnabled = enabled;
+    this.#syncFpsLoop();
+  }
+
   /** Start FPS & latency counter (top HUD). Call once during UI setup. */
   startFpsCounter(): void {
-    const fpsEl = document.querySelector("#hud-perf-stat");
+    if (this.fpsStarted) return;
+    this.fpsStarted = true;
+    this.fpsEl = document.querySelector("#hud-perf-stat");
     // Read the engine revision instead of hardcoding it in the markup: the
     // footer claims a version, so it has to be the one actually running.
     const revEl = document.querySelector("#three-rev");
     if (revEl) revEl.textContent = `three r${THREE.REVISION}`;
 
-    const tick = (now: number) => {
-      this.frameCount++;
-      if (now - this.lastFpsTime >= 500) {
-        const fps = Math.round((this.frameCount * 1000) / (now - this.lastFpsTime));
-        const ms = (1000 / Math.max(fps, 1)).toFixed(1);
-        if (fpsEl) fpsEl.textContent = `FPS ${fps} · ${ms}ms`;
-        this.frameCount = 0;
-        this.lastFpsTime = now;
-      }
-      this.fpsRafId = requestAnimationFrame(tick);
-    };
-    this.fpsRafId = requestAnimationFrame(tick);
+    document.addEventListener("visibilitychange", this.#onVisibilityChange);
+    this.#syncFpsLoop();
   }
 
-  /** Stop FPS counter (cleanup). */
+  /** Stop FPS counter & pending toast timer (cleanup). */
   destroy(): void {
-    if (this.fpsRafId) cancelAnimationFrame(this.fpsRafId);
+    document.removeEventListener("visibilitychange", this.#onVisibilityChange);
+    if (this.fpsRafId !== null) cancelAnimationFrame(this.fpsRafId);
     this.fpsRafId = null;
+    this.fpsStarted = false;
+    if (this.toastTimer !== null) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+  }
+
+  readonly #onVisibilityChange = (): void => {
+    this.#syncFpsLoop();
+  };
+
+  readonly #tickFps = (now: number): void => {
+    this.frameCount++;
+    if (now - this.lastFpsTime >= 500) {
+      const fps = Math.round((this.frameCount * 1000) / (now - this.lastFpsTime));
+      const ms = (1000 / Math.max(fps, 1)).toFixed(1);
+      if (this.fpsEl) this.fpsEl.textContent = `FPS ${fps} · ${ms}ms`;
+      this.frameCount = 0;
+      this.lastFpsTime = now;
+    }
+    this.fpsRafId = requestAnimationFrame(this.#tickFps);
+  };
+
+  #syncFpsLoop(): void {
+    if (!this.fpsStarted) return;
+    const shouldRun = this.fpsEnabled && !document.hidden;
+    if (shouldRun && this.fpsRafId === null) {
+      this.frameCount = 0;
+      this.lastFpsTime = performance.now();
+      this.fpsRafId = requestAnimationFrame(this.#tickFps);
+    } else if (!shouldRun && this.fpsRafId !== null) {
+      cancelAnimationFrame(this.fpsRafId);
+      this.fpsRafId = null;
+    }
   }
 }

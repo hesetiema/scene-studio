@@ -234,6 +234,7 @@ async function goHome(): Promise<void> {
 }
 
 document.querySelector("#btn-home")?.addEventListener("click", () => {
+  if (el.exporting) return;
   void goHome();
 });
 
@@ -313,8 +314,8 @@ el.addEventListener("save-request", () => {
   const local = el.getDocument();
 
   // 查看态是只读的（保存按钮已隐藏，但 Ctrl+S 仍会派发这个事件）；
-  // 空场景同样没有可保存的内容。
-  if (shell.modeSwitch.mode === "viewer" || local.objects.length === 0) return;
+  // 导出进行中或空场景同样忽略保存请求。
+  if (shell.modeSwitch.mode === "viewer" || el.exporting || local.objects.length === 0) return;
 
   if (host.forceConflict) {
     const incoming: SceneDocument = { ...host.serverDoc, revision: host.serverDoc.revision + 1 };

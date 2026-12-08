@@ -12,21 +12,33 @@ export class DropZone {
   readonly #overlay: HTMLElement | null;
   readonly #disposers: Array<() => void> = [];
   #depth = 0;
+  #disabled = false;
 
   constructor(options: DropZoneOptions) {
     this.#options = options;
     this.#overlay = document.querySelector<HTMLElement>("#drop-overlay");
   }
 
+  /** Disable file drops while an incompatible operation (e.g. export) is in flight. */
+  setDisabled(disabled: boolean): void {
+    this.#disabled = disabled;
+    if (disabled) {
+      this.#depth = 0;
+      this.#overlay?.classList.remove("visible");
+    }
+  }
+
   mount(): void {
     this.#listen<DragEvent>(window, "dragenter", (event) => {
       event.preventDefault();
+      if (this.#disabled) return;
       this.#depth += 1;
       this.#overlay?.classList.add("visible");
     });
 
     this.#listen<DragEvent>(window, "dragleave", (event) => {
       event.preventDefault();
+      if (this.#disabled) return;
       this.#depth = Math.max(0, this.#depth - 1);
       if (this.#depth === 0) this.#overlay?.classList.remove("visible");
     });
@@ -37,6 +49,7 @@ export class DropZone {
       event.preventDefault();
       this.#depth = 0;
       this.#overlay?.classList.remove("visible");
+      if (this.#disabled) return;
       const files = Array.from(event.dataTransfer?.files ?? []);
       if (files.length > 0) void this.#options.onFiles(files);
     });

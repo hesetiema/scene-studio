@@ -86,7 +86,9 @@ export class ModeSwitch extends BasePanel {
     }
 
     // `mode="viewer"` clears the SDK selection; keep the (hidden) inspector
-    // honest for when the user switches back.
+    // honest for when the user switches back, and park the FPS loop while the
+    // footer is hidden.
+    this.#options.hud.setFpsEnabled(mode === "editor");
     this.#options.hud.updateSelectionUI();
     if (notify) {
       this.#options.hud.showToast(mode === "editor" ? "已进入编辑模式" : "已切回查看模式");
