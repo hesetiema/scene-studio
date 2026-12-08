@@ -2,14 +2,11 @@ import type {
   MaterialDTO,
   SceneDocument,
   SceneObjectDTO,
+  Transform,
   ViewState,
 } from "../core/document/schema";
 
-export interface Transform {
-  position: readonly [number, number, number];
-  rotation: readonly [number, number, number];
-  scale: readonly [number, number, number];
-}
+export type { Transform } from "../core/document/schema";
 
 /**
  * Display transfer function. Presentation-only (never persisted in the scene

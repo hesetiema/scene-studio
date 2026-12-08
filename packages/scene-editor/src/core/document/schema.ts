@@ -7,6 +7,13 @@ export const SCHEMA_VERSION = 6;
 export type EulerXYZ = readonly [number, number, number];
 export type Vec3 = readonly [number, number, number];
 
+/** Local TRS transform shared by document commands and the runtime contract. */
+export interface Transform {
+  position: Vec3;
+  rotation: EulerXYZ;
+  scale: Vec3;
+}
+
 export const Vec3Schema = z.tuple([z.number(), z.number(), z.number()]);
 
 /** Lower-case or upper-case hex, no alpha channel, no named colours (D22). */

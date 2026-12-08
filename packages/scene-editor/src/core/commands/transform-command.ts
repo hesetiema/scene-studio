@@ -1,5 +1,5 @@
 import type { Command } from "../history/command-history";
-import type { Transform } from "../../runtime/runtime-contract";
+import type { Transform } from "../document/schema";
 
 /** Time window in ms within which consecutive transform commands on the same object merge. */
 const MERGE_WINDOW_MS = 500;

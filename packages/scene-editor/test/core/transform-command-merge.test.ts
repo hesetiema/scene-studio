@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { CommandHistory } from "../../src/core/history/command-history";
 import { TransformCommand } from "../../src/core/commands/transform-command";
-import type { Transform } from "../../src/runtime/runtime-contract";
+import { BatchTransformCommand } from "../../src/core/commands/batch-transform-command";
+import type { Transform } from "../../src/core/document/schema";
 
 function t(x: number): Transform {
   return { position: [x, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
@@ -62,6 +63,95 @@ describe("TransformCommand.mergeWith", () => {
     history.undo();
     expect(history.canUndo).toBe(true); // first step still present
     history.undo();
+    expect(history.canUndo).toBe(false);
+  });
+});
+
+describe("BatchTransformCommand.mergeWith", () => {
+  it("collapses consecutive batch transforms for the same object set within the window", () => {
+    const applied = new Map<string, number>();
+    const apply = vi.fn((id: string, transform: Transform) => {
+      applied.set(id, transform.position[0]);
+    });
+    const history = new CommandHistory();
+
+    history.execute(
+      new BatchTransformCommand(
+        [
+          { objectId: "a", from: t(0), to: t(1) },
+          { objectId: "b", from: t(10), to: t(11) },
+        ],
+        apply,
+        1000,
+      ),
+    );
+    // Different entry order, same set, within 500ms window.
+    history.execute(
+      new BatchTransformCommand(
+        [
+          { objectId: "b", from: t(11), to: t(15) },
+          { objectId: "a", from: t(1), to: t(5) },
+        ],
+        apply,
+        1200,
+      ),
+    );
+
+    expect(applied.get("a")).toBe(5);
+    expect(applied.get("b")).toBe(15);
+
+    // One undo restores both objects to their original `from`.
+    expect(history.undo()).toBe(true);
+    expect(applied.get("a")).toBe(0);
+    expect(applied.get("b")).toBe(10);
+    expect(history.canUndo).toBe(false);
+
+    // Redo replays the final merged `to`.
+    expect(history.redo()).toBe(true);
+    expect(applied.get("a")).toBe(5);
+    expect(applied.get("b")).toBe(15);
+  });
+
+  it("does not merge when the target object set differs or outside the window", () => {
+    const apply = vi.fn();
+    const history = new CommandHistory();
+
+    history.execute(
+      new BatchTransformCommand(
+        [
+          { objectId: "a", from: t(0), to: t(1) },
+          { objectId: "b", from: t(0), to: t(1) },
+        ],
+        apply,
+        1000,
+      ),
+    );
+    // Different target set.
+    history.execute(
+      new BatchTransformCommand(
+        [
+          { objectId: "a", from: t(1), to: t(2) },
+          { objectId: "c", from: t(0), to: t(1) },
+        ],
+        apply,
+        1100,
+      ),
+    );
+    // Same set as previous, but outside the 500ms window.
+    history.execute(
+      new BatchTransformCommand(
+        [
+          { objectId: "a", from: t(2), to: t(3) },
+          { objectId: "c", from: t(1), to: t(2) },
+        ],
+        apply,
+        1700,
+      ),
+    );
+
+    expect(history.undo()).toBe(true);
+    expect(history.undo()).toBe(true);
+    expect(history.undo()).toBe(true);
     expect(history.canUndo).toBe(false);
   });
 });
