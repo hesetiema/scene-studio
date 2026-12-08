@@ -587,6 +587,8 @@ export class SceneEditorElement extends HTMLElement {
    * mounts content, and `loaded` / `modelIsVisible` both read it.
    */
   #contentLoaded = false;
+  /** True while `exportDocument()` or `exportScene()` is in flight. */
+  #exporting = false;
 
   /* ------------------------------------------------------ playback state ---- */
   /** Set by `pause()`: an explicit transport stop outranks `autoplay` for later loads. */
@@ -804,6 +806,7 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   async loadDocument(doc: unknown): Promise<void> {
+    this.#assertNotExporting("load a document");
     // Imperative document wins over the declarative `src` attribute.
     this.#documentOwner = "host";
     // Drop a lazy preview that has not fired yet; the host owns the viewport now.
@@ -850,6 +853,7 @@ export class SceneEditorElement extends HTMLElement {
    * document keeps pointing at it in between, so it cannot be revoked earlier.
    */
   async loadFiles(files: readonly File[] | FileList): Promise<void> {
+    this.#assertNotExporting("load files");
     const bundle = await createFileBundleUrl(files, {
       assetIdPrefix: `upload-${++this.#fileBundleSeq}`,
     });
@@ -865,6 +869,11 @@ export class SceneEditorElement extends HTMLElement {
         baseView: createPreviewViewState(),
       }),
     );
+  }
+
+  /** True while a model export (`exportDocument` / `exportScene`) is in flight. */
+  get exporting(): boolean {
+    return this.#exporting;
   }
 
   /**
@@ -884,7 +893,9 @@ export class SceneEditorElement extends HTMLElement {
         "Runtime does not support document export (exportDocument)",
       );
     }
-    return runtime.exportDocument(this.getDocument(), { format: options.format ?? "glb" });
+    return this.#runExport(() =>
+      runtime.exportDocument!(this.getDocument(), { format: options.format ?? "glb" }),
+    );
   }
 
   /** Live runtime (e.g. ThreeRuntime) for host-side GPU / scene access. */
@@ -930,6 +941,7 @@ export class SceneEditorElement extends HTMLElement {
    * structured `conflict` error carrying `{ base, incoming, local }`.
    */
   applyRemote(input: unknown, options: { baseRevision: number }): Promise<void> {
+    this.#assertNotExporting("apply a remote document");
     return this.#requireEditor().applyRemote(input, options);
   }
 
@@ -958,44 +970,54 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   executeCommand(command: Command): void {
+    this.#assertNotExporting("execute a command");
     this.#requireEditor().executeCommand(command);
   }
 
   applyTransform(id: string, from: Transform, to: Transform): void {
+    this.#assertNotExporting("transform an object");
     this.#requireEditor().applyTransform(id, from, to);
   }
 
   applyBatchTransform(
     transforms: readonly { id: string; from: Transform; to: Transform }[],
   ): void {
+    this.#assertNotExporting("transform objects");
     this.#requireEditor().applyBatchTransform(transforms);
   }
 
-  addObject(dto: SceneObjectDTO): Promise<void> {
+  async addObject(dto: SceneObjectDTO): Promise<void> {
+    this.#assertNotExporting("add an object");
     return this.#requireEditor().addObject(dto);
   }
 
   removeObject(id: string): void {
+    this.#assertNotExporting("remove an object");
     this.#requireEditor().removeObject(id);
   }
 
   reparent(id: string, parentId: string | undefined): void {
+    this.#assertNotExporting("reparent an object");
     this.#requireEditor().reparent(id, parentId);
   }
 
   setMaterial(id: string, material: MaterialDTO | undefined): void {
+    this.#assertNotExporting("edit a material");
     this.#requireEditor().setMaterial(id, material);
   }
 
-  cloneObject(id: string, options?: CloneObjectOptions): Promise<string> {
+  async cloneObject(id: string, options?: CloneObjectOptions): Promise<string> {
+    this.#assertNotExporting("clone an object");
     return this.#requireEditor().cloneObject(id, options);
   }
 
   undo(): void {
+    this.#assertNotExporting("undo");
     this.#requireEditor().undo();
   }
 
   redo(): void {
+    this.#assertNotExporting("redo");
     this.#requireEditor().redo();
   }
 
@@ -1137,7 +1159,7 @@ export class SceneEditorElement extends HTMLElement {
     if (!runtime.exportScene) {
       throw new SceneEditorError(SceneErrorCode.Lifecycle, "Runtime does not support export");
     }
-    return runtime.exportScene(options);
+    return this.#runExport(() => runtime.exportScene!(options));
   }
 
   /** Hide the `slot="poster"` overlay now (model-viewer's `dismissPoster()`). */
@@ -1155,6 +1177,27 @@ export class SceneEditorElement extends HTMLElement {
       throw new SceneEditorError(SceneErrorCode.Lifecycle, "Editor not initialized");
     }
     return this.#editor;
+  }
+
+  #assertNotExporting(action: string): void {
+    if (this.#exporting) {
+      throw new SceneEditorError(
+        SceneErrorCode.Lifecycle,
+        `Cannot ${action} while a model export is in progress`,
+      );
+    }
+  }
+
+  async #runExport<T>(work: () => Promise<T>): Promise<T> {
+    this.#assertNotExporting("start another export");
+    this.#exporting = true;
+    this.dataset.exporting = "true";
+    try {
+      return await work();
+    } finally {
+      this.#exporting = false;
+      delete this.dataset.exporting;
+    }
   }
 
   /**
@@ -1787,6 +1830,8 @@ export class SceneEditorElement extends HTMLElement {
             CLICK_DRAG_THRESHOLD_PX);
       pointerDown = null;
       if (dragged) return;
+      // Mutating/selection interactions pause while a model export is in flight.
+      if (this.#exporting) return;
       // A viewer has no selection at all — orbit is its only pointer verb.
       if (this.mode === "viewer") return;
       // `disable-tap` keeps orbit/zoom but never turns a click into a selection.
@@ -1813,9 +1858,11 @@ export class SceneEditorElement extends HTMLElement {
 
     // One TransformControls drag → one undoable command (D15 / P2-T6).
     runtime.events.on("transform-commit", ({ id, from, to }) => {
+      if (this.#exporting) return;
       editor.applyTransform(id, from, to);
     });
     runtime.events.on("batch-transform-commit", ({ transforms }) => {
+      if (this.#exporting) return;
       editor.applyBatchTransform(transforms);
     });
 
@@ -2057,7 +2104,7 @@ export class SceneEditorElement extends HTMLElement {
     if (active !== this && !this.contains(active)) return;
     // Editor keys (undo/redo + reserved G/R/S) are authoring commands; a viewer
     // must not swallow them, so the browser keeps the whole key space.
-    if (this.mode === "editor") editor.handleKeyDown(event as KeyboardEvent);
+    if (this.mode === "editor" && !this.#exporting) editor.handleKeyDown(event as KeyboardEvent);
     // Viewer navigation is the fallback for keys the editor did not claim, so a
     // host with edit shortcuts never loses them to camera keys.
     const key = event as KeyboardEvent;

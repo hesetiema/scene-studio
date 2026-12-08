@@ -176,4 +176,117 @@ describe("exportDocument", () => {
     await expect(el.exportDocument()).rejects.toBeInstanceOf(SceneEditorError);
     await expect(el.exportDocument()).rejects.toMatchObject({ code: SceneErrorCode.Lifecycle });
   });
+
+  it("blocks mutually exclusive edits and concurrent exports while exporting, then unlocks", async () => {
+    const { el, fake } = makeElement();
+    await connected(el);
+    await el.loadDocument({
+      schemaVersion: 6,
+      sceneId: "export-lock",
+      revision: 1,
+      view: {
+        camera: { position: [0, 2, 5], target: [0, 0, 0], fov: 45 },
+        lights: {
+          ambient: { color: "#ffffff", intensity: 0.5 },
+          directional: { color: "#ffffff", intensity: 1, position: [5, 10, 5] },
+        },
+        environment: { background: "#000000", gridVisible: true },
+      },
+      objects: [
+        {
+          id: "box-1",
+          type: "primitive",
+          name: "Box 1",
+          geometry: { kind: "box" },
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      ],
+    });
+
+    let finishExport!: (blob: Blob) => void;
+    fake.exportDocument = () =>
+      new Promise<Blob>((resolve) => {
+        finishExport = resolve;
+      });
+
+    expect(el.exporting).toBe(false);
+    const pending = el.exportDocument({ format: "glb" });
+
+    expect(el.exporting).toBe(true);
+    expect(el.dataset.exporting).toBe("true");
+
+    // Concurrent export is rejected.
+    await expect(el.exportDocument({ format: "obj" })).rejects.toMatchObject({
+      code: SceneErrorCode.Lifecycle,
+    });
+
+    // Mutating operations are blocked synchronously or via rejection.
+    expect(() =>
+      el.applyTransform(
+        "box-1",
+        { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        { position: [1, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      ),
+    ).toThrow(SceneEditorError);
+    expect(() => el.removeObject("box-1")).toThrow(SceneEditorError);
+    expect(() => el.reparent("box-1", undefined)).toThrow(SceneEditorError);
+    expect(() => el.setMaterial("box-1", { color: "#ff0000" })).toThrow(SceneEditorError);
+    expect(() => el.undo()).toThrow(SceneEditorError);
+    expect(() => el.redo()).toThrow(SceneEditorError);
+    await expect(
+      el.addObject({
+        id: "box-2",
+        type: "primitive",
+        name: "Box 2",
+        geometry: { kind: "box" },
+        position: [2, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+      }),
+    ).rejects.toMatchObject({ code: SceneErrorCode.Lifecycle });
+    await expect(el.cloneObject("box-1")).rejects.toMatchObject({
+      code: SceneErrorCode.Lifecycle,
+    });
+    await expect(el.loadDocument(el.getDocument())).rejects.toMatchObject({
+      code: SceneErrorCode.Lifecycle,
+    });
+
+    // Runtime transform commits and canvas clicks are ignored while exporting.
+    fake.events.emit("transform-commit", {
+      id: "box-1",
+      from: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      to: { position: [9, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+    });
+    expect(el.getDocument().objects[0]!.position).toEqual([0, 0, 0]);
+
+    // Finish export and verify editing unlocks.
+    finishExport(new Blob(["ok"], { type: "model/gltf-binary" }));
+    const blob = await pending;
+    expect(await blob.text()).toBe("ok");
+    expect(el.exporting).toBe(false);
+    expect(el.dataset.exporting).toBeUndefined();
+
+    el.applyTransform(
+      "box-1",
+      { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      { position: [1, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+    );
+    expect(el.getDocument().objects[0]!.position).toEqual([1, 0, 0]);
+  });
+
+  it("releases the export lock when the runtime export rejects", async () => {
+    const { el, fake } = makeElement();
+    await connected(el);
+    await el.loadFiles([file("Fox.glb", "glb-bytes")]);
+
+    fake.exportDocument = async () => {
+      throw new Error("serializer crashed");
+    };
+
+    await expect(el.exportDocument()).rejects.toThrow("serializer crashed");
+    expect(el.exporting).toBe(false);
+    expect(el.dataset.exporting).toBeUndefined();
+  });
 });
