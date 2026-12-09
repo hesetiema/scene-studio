@@ -17,7 +17,7 @@ export interface BatchTransformEntry {
 export class BatchTransformCommand implements Command {
   readonly label = "transform";
   readonly entries: readonly BatchTransformEntry[];
-  private readonly createdAt: number;
+  private lastMergedAt: number;
 
   constructor(
     entries: readonly BatchTransformEntry[],
@@ -25,7 +25,7 @@ export class BatchTransformCommand implements Command {
     createdAt?: number,
   ) {
     this.entries = entries.map((entry) => ({ ...entry }));
-    this.createdAt = createdAt ?? Date.now();
+    this.lastMergedAt = createdAt ?? Date.now();
   }
 
   execute(): void {
@@ -49,7 +49,7 @@ export class BatchTransformCommand implements Command {
   mergeWith(next: Command): boolean {
     if (!(next instanceof BatchTransformCommand)) return false;
     if (next.entries.length !== this.entries.length) return false;
-    if (next.createdAt - this.createdAt > MERGE_WINDOW_MS) return false;
+    if (next.lastMergedAt - this.lastMergedAt > MERGE_WINDOW_MS) return false;
 
     const nextById = new Map<string, Transform>();
     for (const entry of next.entries) {
@@ -63,6 +63,7 @@ export class BatchTransformCommand implements Command {
     for (const entry of this.entries) {
       entry.to = nextById.get(entry.objectId)!;
     }
+    this.lastMergedAt = next.lastMergedAt;
     return true;
   }
 }

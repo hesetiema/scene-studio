@@ -579,7 +579,13 @@ export class EditorController {
   #pruneSelection(): void {
     const ids = this.selection.ids;
     if (ids.length === 0) return;
-    const alive = ids.filter((id) => this.#doc?.objects.some((object) => object.id === id));
-    if (alive.length !== ids.length) this.select([...alive]);
+    const objects = this.#doc?.objects;
+    if (!objects || objects.length === 0) {
+      this.select([]);
+      return;
+    }
+    const aliveIds = new Set(objects.map((object) => object.id));
+    const alive = ids.filter((id) => aliveIds.has(id));
+    if (alive.length !== ids.length) this.select(alive);
   }
 }

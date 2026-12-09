@@ -39,21 +39,29 @@ export function validateHierarchy(objects: readonly SceneObjectDTO[]): void {
     }
   }
 
+  // 3-state cycle detection (O(N)): 1 = visiting (on current path), 2 = verified acyclic.
+  const state = new Map<string, 1 | 2>();
+  const path: string[] = [];
   for (const start of byId.keys()) {
-    const seen = new Set<string>();
+    if (state.get(start) === 2) continue;
+    path.length = 0;
     let current: string | undefined = start;
     while (current !== undefined) {
-      if (seen.has(current)) {
+      const mark = state.get(current);
+      if (mark === 2) break;
+      if (mark === 1) {
         throw new SceneEditorError(
           SceneErrorCode.Validation,
           `Parent cycle detected at object: ${current}`,
           { detail: { id: current } },
         );
       }
-      seen.add(current);
-      const parentObj: SceneObjectDTO | undefined = byId.get(current);
-      const parentId: string | undefined = parentObj ? parentObj.parentId : undefined;
+      state.set(current, 1);
+      path.push(current);
+      const parentObj = byId.get(current);
+      const parentId = parentObj?.parentId;
       current = parentId !== undefined && byId.has(parentId) ? parentId : undefined;
     }
+    for (const id of path) state.set(id, 2);
   }
 }

@@ -8,8 +8,8 @@ const MERGE_WINDOW_MS = 500;
 export class TransformCommand implements Command {
   readonly label = "transform";
 
-  /** Wall-clock time when this command was created (for merge-window checks). */
-  private readonly createdAt: number;
+  /** Wall-clock time of the most recent transform absorbed into this command. */
+  private lastMergedAt: number;
 
   constructor(
     readonly objectId: string,
@@ -18,7 +18,7 @@ export class TransformCommand implements Command {
     private readonly apply: (id: string, t: Transform) => void,
     createdAt?: number,
   ) {
-    this.createdAt = createdAt ?? Date.now();
+    this.lastMergedAt = createdAt ?? Date.now();
   }
 
   execute(): void {
@@ -43,9 +43,10 @@ export class TransformCommand implements Command {
   mergeWith(next: Command): boolean {
     if (!(next instanceof TransformCommand)) return false;
     if (next.objectId !== this.objectId) return false;
-    if (next.createdAt - this.createdAt > MERGE_WINDOW_MS) return false;
+    if (next.lastMergedAt - this.lastMergedAt > MERGE_WINDOW_MS) return false;
     // Update in place: `to` is the final destination; `from` stays put.
     this.to = next.to;
+    this.lastMergedAt = next.lastMergedAt;
     return true;
   }
 }
