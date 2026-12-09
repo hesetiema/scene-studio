@@ -50,38 +50,22 @@ const MODE_BY_SHORTCUT: Record<string, DisplayMode> = {
   "5": "clay",
 };
 
-/** Controls that mutate the document/scene graph or start another export. */
-const EXPORT_LOCKED_SELECTORS = [
-  "#btn-export-glb",
-  "#btn-export-obj",
-  "#btn-save",
+/** Top-bar, panel, and conflict-bar controls locked while an export is in flight. */
+const EXPORT_LOCKED_QUERY = [
+  "#control-panel .panel-scroll button",
+  "#control-panel .panel-scroll input",
+  "#control-panel .panel-scroll select",
   "#btn-undo",
   "#btn-redo",
-  "#btn-remote",
   "#btn-home",
   "#model-select",
   "#btn-upload",
   "#btn-url",
+  "#btn-save",
   "#mode-viewer",
   "#mode-editor",
-  "#btn-add-box",
-  "#btn-duplicate",
-  "#btn-delete",
-  "#parent-select",
-  "#gizmo-t",
-  "#gizmo-r",
-  "#gizmo-s",
-  "#gizmo-none",
-  "#material-color",
-  "#material-opacity",
-  "#material-metalness",
-  "#material-roughness",
-  "#btn-material-apply",
-  "#btn-material-reset",
-  "#variant-select",
-  "#morph-select",
-  "#morph-slider",
-] as const;
+  "#conflict-bar button",
+].join(", ");
 
 /**
  * Composition root for the host chrome.
@@ -112,6 +96,10 @@ export class StudioShell {
   readonly #dropZone: DropZone;
   readonly #disposers: Array<() => void> = [];
   #exporting = false;
+  readonly #preExportDisabled = new Map<
+    HTMLButtonElement | HTMLInputElement | HTMLSelectElement,
+    boolean
+  >();
 
   constructor(options: StudioShellOptions) {
     this.#options = options;
@@ -223,7 +211,7 @@ export class StudioShell {
     return this.#exporting;
   }
 
-  /** Lock/unlock mutually exclusive editing & scene-switching controls during export. */
+  /** Lock/unlock all viewport, panel, and scene-switching controls during export. */
   setExporting(exporting: boolean): void {
     if (this.#exporting === exporting) return;
     this.#exporting = exporting;
@@ -232,18 +220,29 @@ export class StudioShell {
 
     this.#dropZone.setDisabled(exporting);
 
-    for (const selector of EXPORT_LOCKED_SELECTORS) {
-      const control = document.querySelector<
-        HTMLButtonElement | HTMLInputElement | HTMLSelectElement
-      >(selector);
-      if (control) control.disabled = exporting;
+    if (exporting) {
+      // Prevent a pending camera-flight settle timer from calling `setViewState` mid-export.
+      this.#options.camera.cancelPending();
+      this.#preExportDisabled.clear();
+      document
+        .querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(
+          EXPORT_LOCKED_QUERY,
+        )
+        .forEach((control) => {
+          this.#preExportDisabled.set(control, control.disabled);
+          control.disabled = true;
+        });
+      return;
     }
 
-    if (!exporting) {
-      // Restore selection/asset-driven disabled states accurately after unlock.
-      this.objectPanel.refresh();
-      this.variantPanel.refresh();
+    for (const [control, wasDisabled] of this.#preExportDisabled) {
+      control.disabled = wasDisabled;
     }
+    this.#preExportDisabled.clear();
+    // Re-sync selection/asset/animation-driven disabled states after unlock.
+    this.objectPanel.refresh();
+    this.variantPanel.refresh();
+    this.animation.sync(this.#options.store.state);
   }
 
   /** Reflect the loaded preset in the model `<select>` (custom files keep the last option). */
@@ -266,23 +265,28 @@ export class StudioShell {
       ...Object.fromEntries(
         Object.entries(MODE_BY_SHORTCUT).map(([key, mode]) => [
           key,
-          () => store.patch({ display: mode }),
+          () => this.#whenIdle(() => store.patch({ display: mode })),
         ]),
       ),
       // 变换工具只在编辑态有意义；查看态下控制面板整个是隐藏的。
       g: () => this.#whenEditing(() => this.transform.setMode("translate")),
       r: () => this.#whenEditing(() => this.transform.setMode("rotate")),
       s: () => this.#whenEditing(() => this.transform.setMode("scale")),
-      f: () => camera.frameScene(true),
-      h: () => {
-        camera.resetCamera(true);
-        hud.showToast("相机已复位 [H]");
-      },
-      "7": () => this.cameraPanel.setPreset("top"),
-      space: () => store.patch({ autoRotate: !store.state.autoRotate }),
-      p: () => this.animation.togglePlay(),
+      f: () => this.#whenIdle(() => camera.frameScene(true)),
+      h: () =>
+        this.#whenIdle(() => {
+          camera.resetCamera(true);
+          hud.showToast("相机已复位 [H]");
+        }),
+      "7": () => this.#whenIdle(() => this.cameraPanel.setPreset("top")),
+      space: () => this.#whenIdle(() => store.patch({ autoRotate: !store.state.autoRotate })),
+      p: () => this.#whenIdle(() => this.animation.togglePlay()),
     });
     this.#disposers.push(off);
+  }
+
+  #whenIdle(run: () => void): void {
+    if (!this.#exporting) run();
   }
 
   #whenEditing(run: () => void): void {

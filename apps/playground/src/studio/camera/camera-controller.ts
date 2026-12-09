@@ -130,6 +130,11 @@ export class CameraController {
     return this.#bounds();
   }
 
+  /** Cancel any pending post-flight settle/commit timer (e.g. when starting an export). */
+  cancelPending(): void {
+    this.#cancelSettle();
+  }
+
   destroy(): void {
     this.#cancelSettle();
   }
