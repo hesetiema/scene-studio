@@ -661,6 +661,8 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   attributeChangedCallback(name: string, _old: string | null, value: string | null): void {
+    // Freeze viewport/display/camera/lighting/playback attribute projections while exporting.
+    if (this.#exporting) return;
     if (name === "mode") {
       this.#applyMode();
       return;
@@ -1079,6 +1081,7 @@ export class SceneEditorElement extends HTMLElement {
 
   /** Explicitly record + apply a view. Marks dirty, never undoable (D22). */
   setViewState(view: ViewState): void {
+    this.#assertNotExporting("change the view");
     this.#requireEditor().setViewState(view);
   }
 
@@ -1087,6 +1090,7 @@ export class SceneEditorElement extends HTMLElement {
    * document, so it never marks the scene dirty.
    */
   frameModel(): void {
+    if (this.#exporting) return;
     this.#requireEditor().runtime.autoFrame?.();
   }
 
@@ -1438,6 +1442,7 @@ export class SceneEditorElement extends HTMLElement {
    * scene falls back to model-viewer's default front view rather than failing.
    */
   setCameraOrbit(orbit: Partial<CameraOrbit>): boolean {
+    if (this.#exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime) return false;
     const view = runtime.getViewState();
@@ -1459,6 +1464,7 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   setCameraTarget(target: readonly [number, number, number]): boolean {
+    if (this.#exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime) return false;
     const view = runtime.getViewState();
@@ -1475,6 +1481,7 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   setFieldOfView(degrees: number): boolean {
+    if (this.#exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime || !Number.isFinite(degrees) || degrees <= 0) return false;
     const view = runtime.getViewState();
@@ -1526,6 +1533,7 @@ export class SceneEditorElement extends HTMLElement {
    * nothing to play.
    */
   play(): boolean {
+    if (this.#exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime?.playAnimation) return false;
     this.#explicitPause = false;
@@ -1621,6 +1629,7 @@ export class SceneEditorElement extends HTMLElement {
    * the next load, which is also what the `camera-name` attribute does.
    */
   setCameraByName(name: string | null): boolean {
+    if (this.#exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime?.setCameraByName) return false;
     if (name === null) {
@@ -1638,6 +1647,7 @@ export class SceneEditorElement extends HTMLElement {
    * `false` when the runtime cannot do it (no turntable support).
    */
   resetTurntableRotation(theta?: number): boolean {
+    if (this.#exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime?.resetTurntableRotation) return false;
     runtime.resetTurntableRotation(theta);
@@ -1661,6 +1671,7 @@ export class SceneEditorElement extends HTMLElement {
     targetIndex: number,
     value: number,
   ): boolean {
+    if (this.#exporting) return false;
     return (
       this.#editor?.runtime.setMorphInfluence?.(objectId, meshIndex, targetIndex, value) ??
       false
@@ -2145,9 +2156,11 @@ export class SceneEditorElement extends HTMLElement {
     // Focus domain (D20): ignore keys unless focus is inside this element.
     const active = document.activeElement;
     if (active !== this && !this.contains(active)) return;
+    // Freeze both authoring shortcuts and viewer camera keys while exporting.
+    if (this.#exporting) return;
     // Editor keys (undo/redo + reserved G/R/S) are authoring commands; a viewer
     // must not swallow them, so the browser keeps the whole key space.
-    if (this.mode === "editor" && !this.#exporting) editor.handleKeyDown(event as KeyboardEvent);
+    if (this.mode === "editor") editor.handleKeyDown(event as KeyboardEvent);
     // Viewer navigation is the fallback for keys the editor did not claim, so a
     // host with edit shortcuts never loses them to camera keys.
     const key = event as KeyboardEvent;

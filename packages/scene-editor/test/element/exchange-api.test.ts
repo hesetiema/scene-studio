@@ -261,6 +261,25 @@ describe("exportDocument", () => {
     });
     expect(el.getDocument().objects[0]!.position).toEqual([0, 0, 0]);
 
+    // Camera, view, display, lighting, and keyboard navigation are also locked while exporting.
+    expect(() => el.setViewState(el.getViewState())).toThrow(SceneEditorError);
+    expect(el.setCameraOrbit({ theta: 45 })).toBe(false);
+    expect(el.setCameraTarget([1, 2, 3])).toBe(false);
+    expect(el.setFieldOfView(30)).toBe(false);
+    expect(el.setCameraByName("CamA")).toBe(false);
+    expect(el.resetTurntableRotation(0)).toBe(false);
+    expect(el.play()).toBe(false);
+    expect(el.setMorphInfluence("box-1", 0, 0, 0.5)).toBe(false);
+
+    const viewBefore = fake.calls.applyViewState.length;
+    el.focus();
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    el.setAttribute("display-mode", "wireframe");
+    el.setAttribute("explode", "0.5");
+    el.setAttribute("exposure", "2");
+    el.setAttribute("environment-image", "neutral");
+    expect(fake.calls.applyViewState.length).toBe(viewBefore);
+
     // Finish export and verify editing unlocks.
     finishExport(new Blob(["ok"], { type: "model/gltf-binary" }));
     const blob = await pending;
