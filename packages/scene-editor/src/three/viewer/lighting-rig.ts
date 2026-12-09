@@ -224,18 +224,31 @@ export function createLightingRig(scene: THREE.Scene, initial: LightingView): Li
           const point = existing.light as THREE.PointLight;
           point.distance = dto.distance ?? 0;
           point.decay = dto.decay ?? 2;
-        } else if (dto.kind === "spot") {
-          const spot = existing.light as THREE.SpotLight;
-          spot.distance = dto.distance ?? 0;
-          spot.angle = dto.angle ?? DEFAULT_SPOT_ANGLE;
-          spot.penumbra = dto.penumbra ?? 0;
-          spot.decay = dto.decay ?? 2;
-          if (dto.target !== undefined && existing.target) {
-            const [tx, ty, tz] = dto.target;
-            existing.target.position.set(tx, ty, tz);
+        } else if (dto.kind === "spot" || dto.kind === "directional") {
+          if (dto.kind === "spot") {
+            const spot = existing.light as THREE.SpotLight;
+            spot.distance = dto.distance ?? 0;
+            spot.angle = dto.angle ?? DEFAULT_SPOT_ANGLE;
+            spot.penumbra = dto.penumbra ?? 0;
+            spot.decay = dto.decay ?? 2;
+          }
+          const targeted = existing.light as THREE.DirectionalLight | THREE.SpotLight;
+          if (dto.target !== undefined) {
+            if (existing.target) {
+              const [tx, ty, tz] = dto.target;
+              existing.target.position.set(tx, ty, tz);
+            } else {
+              const target = makeTarget(dto.target);
+              targeted.target = target;
+              scene.add(target);
+              existing.target = target;
+            }
+          } else if (existing.target) {
+            scene.remove(existing.target);
+            targeted.target = new THREE.Object3D();
+            delete existing.target;
           }
         }
-        // Directional: position is all that changes (kind check ensures cast is safe).
       }
     }
   }

@@ -84,6 +84,8 @@ export interface AnimationRig {
   readonly blend: readonly AnimationBlendInfo[];
   /** Bind glTF clips to a mounted asset instance (one mixer per object). */
   register(objectId: string, root: THREE.Object3D, clips: readonly unknown[]): void;
+  /** Release the mixer and clips bound to a removed object. */
+  unregister(objectId: string): void;
   list(): AnimationClipInfo[];
   /** Play one clip (null objectId = first object that has clips). */
   play(objectId: string | null, index?: number): boolean;
@@ -173,7 +175,7 @@ export function createAnimationRig(options: AnimationRigOptions = {}): Animation
     track.mixer.uncacheRoot(track.root);
   };
 
-  const start = (track: Track, index: number): boolean => {
+  const start = (track: Track, index: number, timeScale = 1): boolean => {
     const action = track.actions[index];
     if (!action) return false;
 
@@ -185,6 +187,7 @@ export function createAnimationRig(options: AnimationRigOptions = {}): Animation
     const fade =
       crossfadeSeconds > 0 &&
       layers.length > 0 &&
+      layers[0]?.track === track &&
       !(layers.length === 1 && layers[0]!.action === action);
     for (const layer of layers) {
       if (layer.action === action) continue;
@@ -196,13 +199,13 @@ export function createAnimationRig(options: AnimationRigOptions = {}): Animation
     applyLoopPolicy(action);
     action.enabled = true;
     action.paused = false;
-    action.setEffectiveTimeScale(1);
+    action.setEffectiveTimeScale(timeScale);
     action.setEffectiveWeight(1);
     if (fade) action.fadeIn(crossfadeSeconds);
     action.play();
 
     active = { track, action };
-    layers = [{ track, action, weight: 1, timeScale: 1 }];
+    layers = [{ track, action, weight: 1, timeScale }];
     playing = true;
     loopCount = 0;
     notify?.({ type: "play", objectId: track.objectId, index, name: clipName(action, index) });
@@ -273,6 +276,17 @@ export function createAnimationRig(options: AnimationRigOptions = {}): Animation
       if (previous) releaseTrack(previous);
       tracks.set(objectId, { objectId, root, mixer, clips: usable, actions });
     },
+    unregister(objectId: string): void {
+      const existing = tracks.get(objectId);
+      if (!existing) return;
+      if (active?.track === existing) {
+        active = null;
+        layers = [];
+        playing = false;
+      }
+      releaseTrack(existing);
+      tracks.delete(objectId);
+    },
     list(): AnimationClipInfo[] {
       return [...tracks.values()].flatMap((track) =>
         track.clips.map((clip, index) => ({
@@ -310,7 +324,7 @@ export function createAnimationRig(options: AnimationRigOptions = {}): Animation
         .filter((layer) => track.actions[layer.index] !== undefined);
       if (resolved.length === 0) return false;
       // One layer is not a blend: keep the plain path (and its events) exact.
-      if (resolved.length === 1) return start(track, resolved[0]!.index);
+      if (resolved.length === 1) return start(track, resolved[0]!.index, resolved[0]!.timeScale);
 
       // Weights are shares: three adds the effective weights, so unnormalized
       // input would scale the pose past what either clip authored.
@@ -321,7 +335,7 @@ export function createAnimationRig(options: AnimationRigOptions = {}): Animation
       for (const other of tracks.values()) {
         if (other !== track) other.mixer.stopAllAction();
       }
-      const fade = crossfadeSeconds > 0 && layers.length > 0;
+      const fade = crossfadeSeconds > 0 && layers.length > 0 && layers[0]?.track === track;
       const incoming = new Set(resolved.map((layer) => track.actions[layer.index]));
 
       // Fade out whatever is not part of the new blend; a layer that survives
@@ -336,18 +350,21 @@ export function createAnimationRig(options: AnimationRigOptions = {}): Animation
       for (const layer of resolved) {
         const action = track.actions[layer.index]!;
         const wasPlaying = layers.some((existing) => existing.action === action);
+        const targetWeight = share(layer.weight);
         action.reset();
         applyLoopPolicy(action);
         action.enabled = true;
         action.paused = false;
         action.setEffectiveTimeScale(layer.timeScale);
-        action.setEffectiveWeight(share(layer.weight));
-        if (fade && !wasPlaying) action.fadeIn(crossfadeSeconds);
+        action.setEffectiveWeight(targetWeight);
+        // Three's `fadeIn` ramps weight 0 -> 1.0, which would overwrite a
+        // fractional blend share. Only use it when the target weight is 1.
+        if (fade && !wasPlaying && targetWeight >= 1) action.fadeIn(crossfadeSeconds);
         action.play();
         next.push({
           track,
           action,
-          weight: share(layer.weight),
+          weight: targetWeight,
           timeScale: layer.timeScale,
         });
       }

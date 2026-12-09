@@ -260,7 +260,7 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
       // the depth material would give it a uniform alpha over its entire
       // surface. That reads as a soft-edged rectangle of shadow around the
       // model instead of a blob under it.
-      if (child === catcher || (roots.size > 0 && !roots.has(child))) {
+      if (child === catcher || !roots.has(child)) {
         hidden.push(child);
         child.visible = false;
       }
@@ -271,31 +271,33 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
     const previousClear = gl!.getClearColor(new THREE.Color());
     const previousAlpha = gl!.getClearAlpha();
 
-    scene.overrideMaterial = depthMaterial;
-    gl!.setClearColor(0x000000, 0);
-    gl!.setRenderTarget(depthTarget!);
-    gl!.render(scene, shadowCamera);
+    try {
+      scene.overrideMaterial = depthMaterial;
+      gl!.setClearColor(0x000000, 0);
+      gl!.setRenderTarget(depthTarget!);
+      gl!.render(scene, shadowCamera);
 
-    // Separable blur, both passes into the two targets in turn.
-    const width = depthTarget!.width;
-    const height = depthTarget!.height;
-    hUniforms.h.value = 1 / width;
-    vUniforms.v.value = 1 / height;
+      // Separable blur, both passes into the two targets in turn.
+      const width = depthTarget!.width;
+      const height = depthTarget!.height;
+      hUniforms.h.value = 1 / width;
+      vUniforms.v.value = 1 / height;
 
-    blurQuad.material = horizontalBlur;
-    hUniforms.tDiffuse.value = depthTarget!.texture;
-    gl!.setRenderTarget(blurTarget!);
-    gl!.render(blurScene, blurCamera);
+      blurQuad.material = horizontalBlur;
+      hUniforms.tDiffuse.value = depthTarget!.texture;
+      gl!.setRenderTarget(blurTarget!);
+      gl!.render(blurScene, blurCamera);
 
-    blurQuad.material = verticalBlur;
-    vUniforms.tDiffuse.value = blurTarget!.texture;
-    gl!.setRenderTarget(depthTarget!);
-    gl!.render(blurScene, blurCamera);
-
-    gl!.setRenderTarget(previousTarget);
-    gl!.setClearColor(previousClear, previousAlpha);
-    scene.overrideMaterial = previousOverride;
-    for (const child of hidden) child.visible = true;
+      blurQuad.material = verticalBlur;
+      vUniforms.tDiffuse.value = blurTarget!.texture;
+      gl!.setRenderTarget(depthTarget!);
+      gl!.render(blurScene, blurCamera);
+    } finally {
+      gl!.setRenderTarget(previousTarget);
+      gl!.setClearColor(previousClear, previousAlpha);
+      scene.overrideMaterial = previousOverride;
+      for (const child of hidden) child.visible = true;
+    }
   };
 
   return {

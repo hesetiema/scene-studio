@@ -299,6 +299,27 @@ export function createPicker(options: PickerOptions): Picker {
       // Hand the previous meshes their own raycast back before re-evaluating.
       for (const restore of patched.values()) restore();
       patched.clear();
+      // Prune BVH references for geometries no longer in the target set so
+      // sequential document loads do not retain old BufferGeometries forever.
+      if (trees.size > 0) {
+        const live = new Set<BufferGeometryLike>();
+        for (const root of objects) {
+          root.traverse((node) => {
+            const geom = (node as unknown as { geometry?: BufferGeometryLike }).geometry;
+            if (geom) live.add(geom);
+          });
+        }
+        for (const [geometry, tree] of trees) {
+          if (live.has(geometry)) continue;
+          trees.delete(geometry);
+          const entry = treeCache.get(geometry);
+          if (!entry) continue;
+          entry.refs -= 1;
+          if (entry.refs > 0) continue;
+          treeCache.delete(geometry);
+          if (geometry.boundsTree === tree) geometry.boundsTree = null;
+        }
+      }
       acceleratedForTargets = false;
       hasHeavyMesh = null;
     },

@@ -294,6 +294,7 @@ export class ThreeRuntime implements RuntimeContract {
         emitViewChanging: () => this.#emitViewChanging(),
         emitViewChange: () => this.#emitViewChange(),
         framingRoots: () => this.#framingRoots(),
+        batchRoot: () => this.#batcher?.root() ?? null,
         documentObjects: () => this.#document?.objects ?? [],
         selectedObject: () => this.#selectedObject(),
         selectedId: () => this.#selectedIds[0],
@@ -484,6 +485,7 @@ export class ThreeRuntime implements RuntimeContract {
     this.#animation.dispose();
     // Selection is document-scoped: detach before the old objects leave the
     // graph, otherwise TransformControls keeps a stale target (and warns).
+    this.#detachMultiPivot();
     this.#selectedIds = [];
     this.#objects.setSelected(this.#selectedIds);
     this.#gizmo.syncSelection(null);
@@ -544,6 +546,7 @@ export class ThreeRuntime implements RuntimeContract {
       this.#objects.setSelected(this.#selectedIds);
       this.#syncGizmo();
     }
+    this.#animation.unregister(id);
     this.#objects.remove(id);
     this.#picker.setTargets(this.#objects.list());
     this.#invalidateContentBounds();
@@ -753,6 +756,7 @@ export class ThreeRuntime implements RuntimeContract {
     // theta = 0°, phi = 75° from +Y → straight in front, 15° above the horizon.
     const elevation = THREE.MathUtils.degToRad(15);
     const direction = new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation));
+    this.#cameraRig.cancelEase();
     this.camera.position.copy(center).addScaledVector(direction, distance);
     this.camera.lookAt(center);
     // Target first: the clip planes are derived from the camera→target distance.
@@ -794,6 +798,7 @@ export class ThreeRuntime implements RuntimeContract {
     // theta = 0°, phi = 75° from +Y → straight in front, 15° above the horizon.
     const elevation = THREE.MathUtils.degToRad(15);
     const direction = new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation));
+    this.#cameraRig.cancelEase();
     this.camera.position.copy(center).addScaledVector(direction, orbit);
     this.camera.lookAt(center);
     this.#cameraRig.setTarget([center.x, center.y, center.z]);
@@ -1061,7 +1066,9 @@ export class ThreeRuntime implements RuntimeContract {
     if (!interactive) {
       // Detach first: TransformControls must not keep a target that is about to
       // lose its helper (it warns and keeps mutating it otherwise).
+      this.#detachMultiPivot();
       this.#selectedIds = [];
+      this.#objects.setSelected(this.#selectedIds);
       this.#gizmo.syncSelection(null);
       this.#gizmo.dispose();
       // A viewer must not leave `controlsReady` pending forever.
@@ -1163,8 +1170,9 @@ export class ThreeRuntime implements RuntimeContract {
    * show whichever pick happened to be painted last.
    */
   setVariant(name: string | null): boolean {
+    const previous = this.#objects.variantName;
     const known = this.#objects.setVariant(name);
-    if (known) this.#render();
+    if (known || previous !== null) this.#render();
     return known;
   }
 
@@ -1212,6 +1220,7 @@ export class ThreeRuntime implements RuntimeContract {
     this.#pendingCameraName = null;
     if (this.#cameraName === null) this.#savedOrbitView = this.#cameraRig.readView();
 
+    this.#cameraRig.cancelEase();
     found.camera.updateWorldMatrix(true, false);
     this.camera.position.copy(found.camera.getWorldPosition(new THREE.Vector3()));
     this.camera.quaternion.copy(found.camera.getWorldQuaternion(new THREE.Quaternion()));
@@ -1328,7 +1337,9 @@ export class ThreeRuntime implements RuntimeContract {
 
   pauseAnimations(): void {
     this.#animation.pause();
-    this.#stopAnimationLoop();
+    // Host `onFrame` subscribers share `#frameLoop`; only stop the loop when
+    // nothing else needs ticks.
+    if (this.#frameCallbacks.size === 0) this.#stopAnimationLoop();
     this.#render();
   }
 
@@ -1347,6 +1358,7 @@ export class ThreeRuntime implements RuntimeContract {
   /** Scrub the active clip (seconds). */
   setAnimationTime(seconds: number): void {
     this.#animation.setTime(seconds);
+    this.#contactShadow.invalidate();
     this.#render();
   }
 
@@ -1476,7 +1488,15 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   #onGizmoDragChange(): void {
-    if (!this.#multiDrag || !this.#multiPivot) return;
+    if (!this.#multiDrag || !this.#multiPivot) {
+      // Single-select drag: mark batched descendants dirty, refresh shadow, and repaint.
+      const id = this.#selectedIds[0];
+      const obj = id ? this.#objects.get(id) : undefined;
+      if (obj) this.#batcher?.markDirty(obj);
+      this.#syncContactShadow();
+      this.#render();
+      return;
+    }
     this.#multiPivot.updateMatrixWorld(true);
     const delta = this.#multiPivot.matrixWorld
       .clone()
@@ -1495,7 +1515,9 @@ export class ThreeRuntime implements RuntimeContract {
       entry.object.rotation.setFromQuaternion(quat, entry.object.rotation.order);
       entry.object.scale.copy(scl);
       entry.object.updateMatrixWorld(true);
+      this.#batcher?.markDirty(entry.object);
     }
+    this.#syncContactShadow();
     this.#render();
   }
 
@@ -1655,6 +1677,7 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   #render(force = false): void {
+    if (this.#disposed) return;
     // The earliest host-driven frame is also the earliest moment a listener can
     // exist, so construction-time skips are delivered here rather than lost.
     if (this.#constructed) this.#flushDegradations();

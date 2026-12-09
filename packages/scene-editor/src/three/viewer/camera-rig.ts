@@ -76,6 +76,8 @@ export interface CameraRig {
   easeTo(view: CameraView, decayMs: number): void;
   /** Land on a running ease's goal right now (model-viewer `jumpCameraToGoal`). */
   finishEase(): void;
+  /** Stop any running ease without jumping to its goal. */
+  cancelEase(): void;
   /**
    * CSS `touch-action` for the canvas. The addon hard-codes `none` when it
    * connects (`OrbitControls`: "Disable touch scroll"), so a viewer that wants
@@ -445,6 +447,7 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
     async mountDefault(): Promise<void> {
       try {
         const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
+        if (disposed) return;
         rig.mount(
           new OrbitControls(camera, options.domElement) as unknown as OrbitControlsLike,
         );
@@ -545,6 +548,9 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
       applyCameraView(goal);
       options.onRender();
       startAutoRotate();
+    },
+    cancelEase(): void {
+      stopEase();
     },
     setTarget(target: readonly [number, number, number]): void {
       const [x, y, z] = target;

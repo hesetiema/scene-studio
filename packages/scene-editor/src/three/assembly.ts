@@ -62,6 +62,8 @@ export interface AssemblyHooks {
   emitViewChange: () => void;
   /** Mounted document objects only, never the runtime's own furniture. */
   framingRoots: () => THREE.Object3D[];
+  /** Current instancing batch root (live, survives `setInstancing()` toggles). */
+  batchRoot: () => THREE.Object3D | null;
   /** Objects of the last loaded document — the explode baseline reads these. */
   documentObjects: () => readonly SceneObjectDTO[];
   selectedObject: () => THREE.Object3D | null;
@@ -310,7 +312,7 @@ export function createRigSet(context: AssemblyContext): RigSet {
   // document positions (never the live, possibly-offset ones).
   const display = createDisplayRig({
     store: objects,
-    batchRoot: () => batcher?.root() ?? null,
+    batchRoot: () => hooks.batchRoot(),
     onInvalidate: () => hooks.render(),
   });
   const explode = createExplodeRig({
@@ -328,7 +330,7 @@ export function createRigSet(context: AssemblyContext): RigSet {
     // `InstancedMesh` root alongside them or nothing is captured.
     contentRoots: () => {
       const roots = hooks.framingRoots();
-      const batchRoot = batcher?.root();
+      const batchRoot = hooks.batchRoot();
       if (batchRoot) roots.push(batchRoot);
       return roots;
     },

@@ -337,6 +337,7 @@ export function createEnvironmentRig(
       applyEnvironment();
       applyBackground();
       ensureStudio();
+      options.onEnvironmentReady?.();
       return;
     }
     // No GPU context: PMREM cannot run, so the studio stays in charge.
@@ -405,6 +406,7 @@ export function createEnvironmentRig(
         }
       }
       applyBackground();
+      options.onEnvironmentReady?.();
       return;
     }
 

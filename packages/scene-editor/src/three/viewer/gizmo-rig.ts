@@ -75,6 +75,7 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
   let snap: TransformSnap = {};
   let enabled = true;
   let resolved = false;
+  let mountGen = 0;
 
   const applySnap = (target: GizmoControls | null, next: TransformSnap): void => {
     if (!target) return;
@@ -145,10 +146,12 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
       }
     },
     async mountDefault(): Promise<void> {
+      const gen = ++mountGen;
       try {
         const { TransformControls } = await import(
           "three/examples/jsm/controls/TransformControls.js"
         );
+        if (gen !== mountGen) return;
         rig.mount(
           new TransformControls(
             options.camera,
@@ -187,6 +190,7 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
       }
     },
     dispose(): void {
+      mountGen += 1;
       binding?.dispose();
       binding = null;
       if (controls) {
