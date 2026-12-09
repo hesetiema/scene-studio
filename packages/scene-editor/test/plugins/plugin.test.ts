@@ -113,4 +113,64 @@ describe("SceneEditorPlugin (install context)", () => {
     el.use({ id: "dup", install: () => {} });
     expect(() => el.use({ id: "dup", install: () => {} })).toThrow(/duplicate|already/i);
   });
+
+  it("cleans up listeners and disposers if plugin install() throws", async () => {
+    const { el, fake } = await setup();
+    const onSelection = vi.fn();
+    const cleanup = vi.fn();
+    expect(() =>
+      el.use({
+        id: "broken",
+        install(ctx) {
+          ctx.on("selection-change", onSelection);
+          ctx.addDisposer(cleanup);
+          throw new Error("boom");
+        },
+      }),
+    ).toThrow(/Plugin install failed/);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    fake.events.emit("selection-change", { ids: ["x"] });
+    expect(onSelection).not.toHaveBeenCalled();
+  });
+
+  it("plugin editor.applyTransform records prior transform so undo restores it", async () => {
+    const { el } = await setup();
+    await el.loadDocument({
+      schemaVersion: 6,
+      sceneId: "plugin-undo",
+      revision: 1,
+      view: {
+        camera: { position: [0, 2, 5], target: [0, 0, 0], fov: 45 },
+        lights: {
+          ambient: { color: "#ffffff", intensity: 0.5 },
+          directional: { color: "#ffffff", intensity: 1, position: [5, 10, 7] },
+        },
+        environment: { background: "#000000", gridVisible: true, iblIntensity: 1 },
+      },
+      objects: [
+        {
+          id: "box-1",
+          name: "Box",
+          type: "mesh",
+          position: [1, 2, 3],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      ],
+    });
+
+    el.use({
+      id: "mover",
+      install(ctx) {
+        ctx.editor.applyTransform("box-1", {
+          position: [9, 8, 7],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        });
+      },
+    });
+    expect(el.getDocument().objects[0]?.position).toEqual([9, 8, 7]);
+    el.undo();
+    expect(el.getDocument().objects[0]?.position).toEqual([1, 2, 3]);
+  });
 });

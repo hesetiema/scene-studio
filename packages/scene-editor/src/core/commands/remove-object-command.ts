@@ -33,9 +33,13 @@ export class RemoveObjectCommand implements Command {
   }
 
   undo(): void {
-    // Ascending index is what reproduces the original array order.
-    for (const { dto, index } of this.removed) {
+    // Restore original array slots in ascending index order, then mount in
+    // topological (root-first) order so children never mount before parents.
+    const byIndex = [...this.removed].sort((a, b) => a.index - b.index);
+    for (const { dto, index } of byIndex) {
       this.ops.insert(dto, index);
+    }
+    for (const { dto } of this.removed) {
       this.ops.mount(dto);
     }
   }

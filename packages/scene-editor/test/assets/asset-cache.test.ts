@@ -87,6 +87,49 @@ describe("AssetCache (D11/D12)", () => {
     cache.clear();
     expect(cache.has("asset-1")).toBe(false);
   });
+
+  it("disposes in-flight asset when clear() runs before load settles", async () => {
+    let resolveLoad!: (asset: { scene: unknown; dispose: () => void }) => void;
+    const dispose = vi.fn();
+    const cache = new AssetCache(
+      () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+
+    const pending = cache.retain("a");
+    cache.clear();
+    resolveLoad({ scene: { uuid: "s" }, dispose });
+    await pending;
+
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(cache.has("a")).toBe(false);
+  });
+
+  it("stale rejection does not evict a newer entry for the same id", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let calls = 0;
+    const cache = new AssetCache(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((_, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return { scene: { uuid: "second" } };
+    });
+
+    const first = cache.retain("a");
+    cache.clear();
+    const second = await cache.retain("a");
+    expect(second.scene).toEqual({ uuid: "second" });
+
+    rejectFirst(new Error("stale failure"));
+    await expect(first).rejects.toThrow(/Failed to load asset/);
+    expect(cache.has("a")).toBe(true);
+    expect(cache.refCount("a")).toBe(1);
+  });
 });
 
 describe("AssetError (D6)", () => {

@@ -59,4 +59,38 @@ describe("CommandHistory clean pointer", () => {
     h.undo();
     expect(h.dirty).toBe(true);
   });
+
+  it("never merges a new command across a markClean() save point", () => {
+    const h = new CommandHistory();
+    let value = 0;
+    const mergeable = (from: number, to: number) => {
+      let end = to;
+      return {
+        label: "edit",
+        execute() {
+          value = end;
+        },
+        undo() {
+          value = from;
+        },
+        mergeWith(next: { label: string }) {
+          if (next.label !== "edit") return false;
+          end = value;
+          return true;
+        },
+      };
+    };
+    h.execute(mergeable(0, 1));
+    h.markClean();
+    expect(h.dirty).toBe(false);
+
+    h.execute(mergeable(1, 2));
+    expect(value).toBe(2);
+    expect(h.dirty).toBe(true);
+
+    // Undoing returns to the saved state (1), not skipping past it to 0.
+    h.undo();
+    expect(value).toBe(1);
+    expect(h.dirty).toBe(false);
+  });
 });

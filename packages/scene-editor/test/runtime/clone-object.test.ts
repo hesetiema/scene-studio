@@ -159,4 +159,48 @@ describe("cloneObject — subtree", () => {
     expect(firstId).toBeDefined();
     expect(fake.calls.removeObject).toEqual([firstId]);
   });
+
+  it("mounts root before child when child precedes parent in doc.objects (after reparent)", async () => {
+    const doc: SceneDocument = {
+      schemaVersion: SCHEMA_VERSION,
+      view: createDefaultViewState(),
+      sceneId: "reparent-order",
+      revision: 1,
+      objects: [
+        {
+          id: "child",
+          name: "Child",
+          type: "mesh",
+          position: [0, 0, 0],
+          ...IDENTITY,
+        },
+        {
+          id: "parent",
+          name: "Parent",
+          type: "group",
+          position: [1, 0, 0],
+          ...IDENTITY,
+        },
+      ],
+    };
+    const { editor, fake, loaded } = setup(doc);
+    await loaded;
+
+    editor.reparent("child", "parent");
+    fake.calls.addObject.length = 0;
+
+    const cloneRootId = await editor.cloneObject("parent");
+    // Root-first: parent clone must mount before child clone, and cloneRootId is the parent clone.
+    expect(fake.calls.addObject).toHaveLength(2);
+    expect(fake.calls.addObject[0]?.name).toBe("Parent");
+    expect(fake.calls.addObject[0]?.id).toBe(cloneRootId);
+    expect(fake.calls.addObject[1]?.name).toBe("Child");
+    expect(fake.calls.addObject[1]?.parentId).toBe(cloneRootId);
+
+    // Removing and undoing the original subtree also mounts parent before child.
+    fake.calls.addObject.length = 0;
+    editor.removeObject("parent");
+    editor.undo();
+    expect(fake.calls.addObject.map((o) => o.id)).toEqual(["parent", "child"]);
+  });
 });

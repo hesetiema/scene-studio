@@ -93,7 +93,6 @@ export function createUniversalAssetLoader(options: UniversalAssetLoaderOptions 
   } = options;
 
   let gltfLoaderPromise: Promise<unknown> | null = null;
-  let dracoLoaderInstance: unknown = null;
 
   async function getGltfLoader() {
     if (!gltfLoaderPromise) {
@@ -101,35 +100,40 @@ export function createUniversalAssetLoader(options: UniversalAssetLoaderOptions 
         import("three/examples/jsm/loaders/GLTFLoader.js"),
         import("three/examples/jsm/loaders/DRACOLoader.js").catch(() => null),
         import("three/examples/jsm/libs/meshopt_decoder.module.js").catch(() => null),
-      ]).then(async ([gltfMod, dracoMod, meshoptMod]) => {
-        const loader = new gltfMod.GLTFLoader();
+      ])
+        .then(async ([gltfMod, dracoMod, meshoptMod]) => {
+          const loader = new gltfMod.GLTFLoader();
 
-        // Meshopt compression support
-        if (meshoptMod && "MeshoptDecoder" in meshoptMod) {
-          try {
-            const decoder = (meshoptMod as { MeshoptDecoder: { ready?: Promise<void> } }).MeshoptDecoder;
-            if (decoder?.ready) {
-              await decoder.ready;
+          // Meshopt compression support
+          if (meshoptMod && "MeshoptDecoder" in meshoptMod) {
+            try {
+              const decoder = (meshoptMod as { MeshoptDecoder: { ready?: Promise<void> } })
+                .MeshoptDecoder;
+              if (decoder?.ready) {
+                await decoder.ready;
+              }
+              loader.setMeshoptDecoder(decoder as Parameters<typeof loader.setMeshoptDecoder>[0]);
+            } catch {
+              // continue if meshopt fails
             }
-            loader.setMeshoptDecoder(decoder as Parameters<typeof loader.setMeshoptDecoder>[0]);
-          } catch {
-            // continue if meshopt fails
           }
-        }
 
-        // Draco compression support
-        if (dracoMod && dracoDecoderPath) {
-          try {
-            const draco = new dracoMod.DRACOLoader();
-            draco.setDecoderPath(dracoDecoderPath);
-            loader.setDRACOLoader(draco);
-            dracoLoaderInstance = draco;
-          } catch {
-            // optional
+          // Draco compression support
+          if (dracoMod && dracoDecoderPath) {
+            try {
+              const draco = new dracoMod.DRACOLoader();
+              draco.setDecoderPath(dracoDecoderPath);
+              loader.setDRACOLoader(draco);
+            } catch {
+              // optional
+            }
           }
-        }
-        return loader;
-      });
+          return loader;
+        })
+        .catch((err) => {
+          gltfLoaderPromise = null;
+          throw err;
+        });
     }
     return gltfLoaderPromise as Promise<{
       loadAsync(url: string): Promise<{ scene: THREE.Object3D; animations?: THREE.AnimationClip[] }>;
@@ -190,22 +194,24 @@ export function createUniversalAssetLoader(options: UniversalAssetLoaderOptions 
     // Auto-normalize bounding box and ground alignment if requested
     if (normalize) {
       const rawBox = new THREE.Box3().setFromObject(rootObject);
-      const rawSize = rawBox.getSize(new THREE.Vector3());
-      const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z);
+      if (!rawBox.isEmpty()) {
+        const rawSize = rawBox.getSize(new THREE.Vector3());
+        const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z);
 
-      // If model dimensions are outside standard range (e.g. raw CAD or millimeter scale > 10 units)
-      if (maxDim > 10 || (maxDim > 0 && maxDim < 0.2)) {
-        const scale = targetSize / maxDim;
-        rootObject.scale.multiplyScalar(scale);
+        // If model dimensions are outside standard range (e.g. raw CAD or millimeter scale > 10 units)
+        if (maxDim > 10 || (maxDim > 0 && maxDim < 0.2)) {
+          const scale = targetSize / maxDim;
+          rootObject.scale.multiplyScalar(scale);
+        }
+        rootObject.updateMatrixWorld(true);
+
+        // Re-center on X/Z and rest on ground Y = 0
+        const alignedBox = new THREE.Box3().setFromObject(rootObject);
+        rootObject.position.x -= (alignedBox.min.x + alignedBox.max.x) / 2;
+        rootObject.position.y -= alignedBox.min.y;
+        rootObject.position.z -= (alignedBox.min.z + alignedBox.max.z) / 2;
+        rootObject.updateMatrixWorld(true);
       }
-      rootObject.updateMatrixWorld(true);
-
-      // Re-center on X/Z and rest on ground Y = 0
-      const alignedBox = new THREE.Box3().setFromObject(rootObject);
-      rootObject.position.x -= (alignedBox.min.x + alignedBox.max.x) / 2;
-      rootObject.position.y -= alignedBox.min.y;
-      rootObject.position.z -= (alignedBox.min.z + alignedBox.max.z) / 2;
-      rootObject.updateMatrixWorld(true);
 
       // The mount step overwrites the root transform with the document values
       // (`applyDtoTransform`), so the normalization has to live one level down
@@ -224,7 +230,15 @@ export function createUniversalAssetLoader(options: UniversalAssetLoaderOptions 
       scene: rootObject,
       metadata,
       dispose: () => {
-        // Shared dracoLoaderInstance lives on the cached loader closure, not per asset.
+        if (format === "stl" && defaultMaterial) {
+          // Host owns `defaultMaterial`: detach before disposing the STL mesh so
+          // sibling STL assets sharing the same material are not corrupted.
+          rootObject.traverse((node) => {
+            if (node instanceof THREE.Mesh && node.material === defaultMaterial) {
+              node.material = [];
+            }
+          });
+        }
         disposeAssetScene(rootObject, asset.variants);
       },
     };

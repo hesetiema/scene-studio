@@ -79,8 +79,17 @@ export async function createFileBundleUrl(
     return url;
   };
 
-  const url =
-    format === "gltf" ? await bundleGltf(primary, list, createObjectUrl) : createObjectUrl(primary);
+  let url: string;
+  try {
+    url =
+      format === "gltf"
+        ? await bundleGltf(primary, list, createObjectUrl)
+        : createObjectUrl(primary);
+  } catch (err) {
+    for (const createdUrl of created) URL.revokeObjectURL(createdUrl);
+    created.clear();
+    throw err;
+  }
 
   return {
     url,

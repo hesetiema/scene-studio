@@ -37,6 +37,7 @@ interface CacheEntry {
   asset: LoadedAsset | undefined;
   refCount: number;
   pending?: Promise<LoadedAsset> | undefined;
+  disposed?: boolean;
 }
 
 /**
@@ -82,30 +83,40 @@ export class AssetCache {
       return entry.asset;
     }
     if (entry?.pending) {
-      const asset = await entry.pending;
-      entry.asset = asset;
-      entry.pending = undefined;
       entry.refCount += 1;
-      return asset;
+      return entry.pending;
     }
-    entry = { asset: undefined, refCount: 0 };
-    this.#entries.set(assetId, entry);
-    const pending = this.#loader(assetId, context).catch((cause) => {
-      this.#entries.delete(assetId);
-      // Loaders already classify their failures (resolve vs load vs format);
-      // keep those codes so hosts can switch on the documented AssetErrorCode.
-      if (cause instanceof AssetError) throw cause;
-      throw new AssetError(AssetErrorCode.LoadFailed, `Failed to load asset: ${assetId}`, {
-        cause,
-        detail: { assetId },
-      });
-    });
-    entry.pending = pending;
-    const asset = await pending;
-    entry.asset = asset;
-    entry.pending = undefined;
-    entry.refCount = 1;
-    return asset;
+    const created: CacheEntry = { asset: undefined, refCount: 1 };
+    this.#entries.set(assetId, created);
+    const pending = this.#loader(assetId, context).then(
+      (asset) => {
+        created.pending = undefined;
+        if (created.disposed || this.#entries.get(assetId) !== created) {
+          try {
+            asset.dispose?.();
+          } catch {
+            // dispose is best-effort
+          }
+          return asset;
+        }
+        created.asset = asset;
+        return asset;
+      },
+      (cause) => {
+        if (this.#entries.get(assetId) === created) {
+          this.#entries.delete(assetId);
+        }
+        // Loaders already classify their failures (resolve vs load vs format);
+        // keep those codes so hosts can switch on the documented AssetErrorCode.
+        if (cause instanceof AssetError) throw cause;
+        throw new AssetError(AssetErrorCode.LoadFailed, `Failed to load asset: ${assetId}`, {
+          cause,
+          detail: { assetId },
+        });
+      },
+    );
+    created.pending = pending;
+    return pending;
   }
 
   release(assetId: string): void {
@@ -113,6 +124,7 @@ export class AssetCache {
     if (!entry) return;
     entry.refCount -= 1;
     if (entry.refCount <= 0) {
+      entry.disposed = true;
       this.#entries.delete(assetId);
       try {
         entry.asset?.dispose?.();
@@ -124,6 +136,7 @@ export class AssetCache {
 
   clear(): void {
     for (const [id, entry] of this.#entries) {
+      entry.disposed = true;
       try {
         entry.asset?.dispose?.();
       } catch {

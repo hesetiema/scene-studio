@@ -76,7 +76,15 @@ export class CommandHistory {
     command.execute();
 
     const top = this.#undoStack[this.#undoStack.length - 1];
-    if (top !== undefined && top !== command && top.mergeWith?.(command) === true) {
+    // Never merge across a save point: merging into the saved command would
+    // keep `#undoStack.length === #cleanIndex` (`dirty === false`) and make
+    // undo skip past the saved state.
+    if (
+      this.#undoStack.length !== this.#cleanIndex &&
+      top !== undefined &&
+      top !== command &&
+      top.mergeWith?.(command) === true
+    ) {
       // The absorbed command is now redundant — the top command owns both ends.
       this.#redoStack = [];
       this.#lastCommand = command.label;

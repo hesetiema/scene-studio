@@ -168,10 +168,10 @@ export function createLazyDecoders(options: LazyDecoderOptions): LazyDecoderBund
         // earlier makes GLTFLoader throw mid-parse.
         try {
           await decoder.ready;
+          decoders.meshoptDecoder = decoder;
         } catch {
           // A broken wasm build drops Meshopt only.
         }
-        decoders.meshoptDecoder = decoder;
       }
     }
 

@@ -59,8 +59,9 @@ function collectSubtree(objects: readonly SceneObjectDTO[], rootId: string): Rem
   };
   visit(rootId);
 
-  // Ascending index is what undo needs to restore the array order.
-  return removed.sort((a, b) => a.index - b.index);
+  // Topological (root-first) order: mounting/cloning needs parents before
+  // children, and unmounting walks in reverse (children before parents).
+  return removed;
 }
 
 /**
@@ -144,7 +145,9 @@ export class EditorController {
       this.runtime.events.emit("selection-change", { ids: [...ids] });
     });
     // Interaction-driven view changes are recorded (dirty, not undoable, D22).
-    this.runtime.events.on("view-change", ({ view }) => this.handleRuntimeViewChange(view));
+    this.disposers.add(
+      this.runtime.events.on("view-change", ({ view }) => this.handleRuntimeViewChange(view)),
+    );
   }
 
   get canUndo(): boolean {
@@ -371,8 +374,10 @@ export class EditorController {
       }
     } catch (error) {
       // The document never referenced these, so dropping the live copy is
-      // enough — no undo step, no history noise.
-      for (const mountedId of mounted) this.runtime.removeObject?.(mountedId);
+      // enough — no undo step, no history noise. Unmount children before parents.
+      for (let i = mounted.length - 1; i >= 0; i -= 1) {
+        this.runtime.removeObject?.(mounted[i]!);
+      }
       throw error;
     }
 

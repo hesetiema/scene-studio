@@ -223,6 +223,7 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
   >();
   #lastDirty = false;
   #destroyed = false;
+  readonly #runtimeOffs: Array<() => void> = [];
 
   constructor(options: CreateSceneEditorOptions) {
     this.runtime = options.runtime;
@@ -231,58 +232,60 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
       this.#emit("error", { code, message, cause });
     });
 
-    this.runtime.events.on("selection-change", (payload) => {
-      this.#emit("selection-change", { ids: [...payload.ids] });
-    });
-    this.runtime.events.on("history-change", (payload) => {
-      this.#emit("history-change", payload);
-      if (payload.dirty !== this.#lastDirty) {
-        this.#lastDirty = payload.dirty;
-        this.#emit("document-dirty", { dirty: payload.dirty });
-      }
-    });
-    // The controller records the view on the document; the facade attributes the source.
-    this.runtime.events.on("view-change", ({ view }) => {
-      this.#emit("view-change", { view, source: "interaction" });
-    });
-    // Live sampling is opt-in at the runtime seam; forward verbatim when it fires.
-    this.runtime.events.on("view-changing", ({ view }) => {
-      this.#emit("view-changing", { view });
-    });
-    // Camera-only samples are always on (auto-rotate would otherwise be silent).
-    this.runtime.events.on("camera-change", (camera) => {
-      this.#emit("camera-change", camera);
-    });
-    this.runtime.events.on("load-progress", (payload) => {
-      this.#emit("progress", payload);
-    });
-    this.runtime.events.on("load", (payload) => {
-      this.#emit("load", payload);
-    });
-    // Playback transport: the runtime's rig owns the transitions, the facade
-    // only re-labels them (same shape, so a forward is enough).
-    this.runtime.events.on("play", (payload) => {
-      this.#emit("play", payload);
-    });
-    this.runtime.events.on("pause", () => {
-      this.#emit("pause", {});
-    });
-    this.runtime.events.on("loop", (payload) => {
-      this.#emit("loop", payload);
-    });
-    this.runtime.events.on("finished", (payload) => {
-      this.#emit("finished", payload);
-    });
-    // What the GPU path could not provide. Not an error: the scene rendered,
-    // just not the way the host asked, and a support ticket needs the reason.
-    this.runtime.events.on("capability-degraded", (payload) => {
-      this.#emit("capability-degraded", payload);
-    });
-    // Runtime failures (asset resolve/load, render) are one error channel for
-    // hosts — the element docs promise `error` is the reliable surface (D6).
-    this.runtime.events.on("error", (payload) => {
-      this.#emit("error", payload);
-    });
+    this.#runtimeOffs.push(
+      this.runtime.events.on("selection-change", (payload) => {
+        this.#emit("selection-change", { ids: [...payload.ids] });
+      }),
+      this.runtime.events.on("history-change", (payload) => {
+        this.#emit("history-change", payload);
+        if (payload.dirty !== this.#lastDirty) {
+          this.#lastDirty = payload.dirty;
+          this.#emit("document-dirty", { dirty: payload.dirty });
+        }
+      }),
+      // The controller records the view on the document; the facade attributes the source.
+      this.runtime.events.on("view-change", ({ view }) => {
+        this.#emit("view-change", { view, source: "interaction" });
+      }),
+      // Live sampling is opt-in at the runtime seam; forward verbatim when it fires.
+      this.runtime.events.on("view-changing", ({ view }) => {
+        this.#emit("view-changing", { view });
+      }),
+      // Camera-only samples are always on (auto-rotate would otherwise be silent).
+      this.runtime.events.on("camera-change", (camera) => {
+        this.#emit("camera-change", camera);
+      }),
+      this.runtime.events.on("load-progress", (payload) => {
+        this.#emit("progress", payload);
+      }),
+      this.runtime.events.on("load", (payload) => {
+        this.#emit("load", payload);
+      }),
+      // Playback transport: the runtime's rig owns the transitions, the facade
+      // only re-labels them (same shape, so a forward is enough).
+      this.runtime.events.on("play", (payload) => {
+        this.#emit("play", payload);
+      }),
+      this.runtime.events.on("pause", () => {
+        this.#emit("pause", {});
+      }),
+      this.runtime.events.on("loop", (payload) => {
+        this.#emit("loop", payload);
+      }),
+      this.runtime.events.on("finished", (payload) => {
+        this.#emit("finished", payload);
+      }),
+      // What the GPU path could not provide. Not an error: the scene rendered,
+      // just not the way the host asked, and a support ticket needs the reason.
+      this.runtime.events.on("capability-degraded", (payload) => {
+        this.#emit("capability-degraded", payload);
+      }),
+      // Runtime failures (asset resolve/load, render) are one error channel for
+      // hosts — the element docs promise `error` is the reliable surface (D6).
+      this.runtime.events.on("error", (payload) => {
+        this.#emit("error", payload);
+      }),
+    );
     this.#plugins.flushPending();
   }
 
@@ -327,7 +330,10 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
   applyRemote(input: unknown, options: { baseRevision: number }): Promise<void> {
     this.#assertLive();
     try {
-      return this.#controller.applyRemote(input, options);
+      return this.#controller.applyRemote(input, options).catch((err) => {
+        this.#emitError(err);
+        throw err;
+      });
     } catch (err) {
       this.#emitError(err);
       throw err;
@@ -524,6 +530,7 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    for (const off of this.#runtimeOffs.splice(0)) off();
     this.#plugins.teardown();
     this.#controller.destroy();
     // Full teardown: controller flushes its stack; the runtime contract's

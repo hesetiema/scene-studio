@@ -101,7 +101,17 @@ export class PluginHost {
       getDocument: () => editor.getDocument(),
       select: (ids) => editor.select(ids),
       clearSelection: () => editor.clearSelection(),
-      applyTransform: (id, t) => editor.applyTransform(id, t, t),
+      applyTransform: (id, t) => {
+        const current = editor.getDocument().objects.find((obj) => obj.id === id);
+        const from: Transform = current
+          ? {
+              position: [...current.position],
+              rotation: [...current.rotation],
+              scale: [...current.scale],
+            }
+          : t;
+        editor.applyTransform(id, from, t);
+      },
       undo: () => editor.undo(),
       redo: () => editor.redo(),
       requestSave: () => editor.requestSave(),
@@ -139,6 +149,7 @@ export class PluginHost {
       entry.uninstall = plugin.install(context);
     } catch (err) {
       this.#active.delete(plugin.id);
+      this.#dispose(entry);
       throw new SceneEditorError(
         SceneErrorCode.Lifecycle,
         `Plugin install failed: ${plugin.id}`,
