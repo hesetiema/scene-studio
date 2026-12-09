@@ -153,6 +153,7 @@ export class CameraController {
       this.flyTo(position, target, FLY_DECAY_MS, commit);
       return;
     }
+    this.#cancelSettle();
     const rt = this.#getRuntime();
     if (!rt) return;
     const view = rt.getViewState();

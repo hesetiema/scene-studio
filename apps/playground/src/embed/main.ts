@@ -19,7 +19,9 @@ const fill = document.querySelector<HTMLElement>("#progress-fill");
 function log(line: string): void {
   const item = document.createElement("li");
   const time = new Date().toLocaleTimeString([], { hour12: false });
-  item.innerHTML = `<b>${time}</b> ${line}`;
+  const stamp = document.createElement("b");
+  stamp.textContent = time;
+  item.append(stamp, ` ${line}`);
   logEl.prepend(item);
   while (logEl.children.length > 40) logEl.lastElementChild?.remove();
 }

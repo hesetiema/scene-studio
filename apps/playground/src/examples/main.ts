@@ -309,7 +309,10 @@ function main(): void {
     }, 150);
   });
 
+  let selectSeq = 0;
+
   const select = async (demo: Demo): Promise<void> => {
+    const seq = ++selectSeq;
     teardown();
     teardown = () => {};
     frames = 0;
@@ -322,6 +325,7 @@ function main(): void {
 
     const doc = demo.build();
     await el.loadDocument(doc);
+    if (seq !== selectSeq) return;
     renderDocSummary();
     log(`loadDocument(${demo.id}) · ${doc.objects.length} objects`);
 

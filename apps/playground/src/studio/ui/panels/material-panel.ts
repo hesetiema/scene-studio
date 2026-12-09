@@ -54,6 +54,10 @@ export class MaterialPanel extends BasePanel {
       this.refreshHint();
     });
 
+    this.listen(this.#el, "history-change", () => {
+      this.syncFromSelection();
+    });
+
     this.syncFromSelection();
     this.refreshHint();
   }

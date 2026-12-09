@@ -1132,6 +1132,7 @@ class VentDemo {
       rt.scene.add(handle.group);
       this.#revit.set(floorId, handle);
     } catch (e) {
+      this.#revit.delete(floorId);
       console.warn(`[vent] Revit 楼层 ${floorId} 加载失败`, e);
     }
   }
@@ -1256,7 +1257,10 @@ class VentDemo {
       const el = this.#el;
       const w = el.clientWidth;
       const h = el.clientHeight;
-      const key = `${cam.position.x.toFixed(2)},${cam.position.y.toFixed(2)},${cam.position.z.toFixed(2)},${w},${h}`;
+      const key =
+        `${cam.position.x.toFixed(2)},${cam.position.y.toFixed(2)},${cam.position.z.toFixed(2)},` +
+        `${cam.quaternion.x.toFixed(3)},${cam.quaternion.y.toFixed(3)},${cam.quaternion.z.toFixed(3)},${cam.quaternion.w.toFixed(3)},` +
+        `${cam.fov.toFixed(2)},${w},${h}`;
       if (key === this.#lastMatrix) return;
       this.#lastMatrix = key;
       if (this.#graph.models.length > 0) {

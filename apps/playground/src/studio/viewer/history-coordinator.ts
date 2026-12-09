@@ -95,11 +95,13 @@ export class HistoryCoordinator {
   }
 
   get canUndo(): boolean {
-    return this.#store.canUndo || this.#docCanUndo || this.#cameraIndex > 0;
+    const docCanUndo = this.#el.mode !== "viewer" && this.#docCanUndo;
+    return this.#store.canUndo || docCanUndo || this.#cameraIndex > 0;
   }
 
   get canRedo(): boolean {
-    return this.#store.canRedo || this.#docCanRedo || this.#cameraIndex < this.#poses.length - 1;
+    const docCanRedo = this.#el.mode !== "viewer" && this.#docCanRedo;
+    return this.#store.canRedo || docCanRedo || this.#cameraIndex < this.#poses.length - 1;
   }
 
   undo(): boolean {
