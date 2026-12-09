@@ -251,6 +251,14 @@ export class ThreeRuntime implements RuntimeContract {
   readonly #degradedCapabilities = new Set<string>();
   /** False while the constructor is still building; set on its last line. */
   #constructed = false;
+  readonly #scratchProject = new THREE.Vector3();
+  readonly #scratchDragPos = new THREE.Vector3();
+  readonly #scratchDragQuat = new THREE.Quaternion();
+  readonly #scratchDragScale = new THREE.Vector3();
+  readonly #scratchDragDelta = new THREE.Matrix4();
+  readonly #scratchDragWorld = new THREE.Matrix4();
+  readonly #scratchDragLocal = new THREE.Matrix4();
+  readonly #emptyBox = new THREE.Box3();
 
   /**
    * Construct with a renderer that needs `await` before its first frame.
@@ -497,7 +505,7 @@ export class ThreeRuntime implements RuntimeContract {
     // re-covers meshes that did not exist when the mode was set.
     this.#explode.reset();
     this.#display.refresh();
-    this.#picker.setTargets(this.#objects.list());
+    this.#picker.setTargets(this.#framingRoots());
     this.#invalidateContentBounds();
     this.#syncContactShadow();
     this.#refreshCameras();
@@ -526,7 +534,7 @@ export class ThreeRuntime implements RuntimeContract {
   async addObject(dto: SceneObjectDTO): Promise<void> {
     await this.#objects.add(dto);
     // New objects must be pickable immediately, and the gizmo may target them.
-    this.#picker.setTargets(this.#objects.list());
+    this.#picker.setTargets(this.#framingRoots());
     // New meshes need the shading overlay; the explode baseline re-checks its
     // id set on the next setFactor.
     this.#display.refresh();
@@ -548,7 +556,7 @@ export class ThreeRuntime implements RuntimeContract {
     }
     this.#animation.unregister(id);
     this.#objects.remove(id);
-    this.#picker.setTargets(this.#objects.list());
+    this.#picker.setTargets(this.#framingRoots());
     this.#invalidateContentBounds();
     this.#syncContactShadow();
     this.#refreshCameras();
@@ -857,7 +865,7 @@ export class ThreeRuntime implements RuntimeContract {
     const width = rect?.width || this.#canvas.clientWidth || 1;
     const height = rect?.height || this.#canvas.clientHeight || 1;
 
-    const projected = new THREE.Vector3(point[0], point[1], point[2]).project(this.camera);
+    const projected = this.#scratchProject.set(point[0], point[1], point[2]).project(this.camera);
     return {
       x: (projected.x * 0.5 + 0.5) * width,
       y: (-projected.y * 0.5 + 0.5) * height,
@@ -1014,8 +1022,8 @@ export class ThreeRuntime implements RuntimeContract {
    * share one override material per mode, so 5 000 objects flip in one write.
    */
   setDisplayMode(mode: DisplayModeId): void {
+    // `#display.setMode()` invokes `onInvalidate()` -> `#render()` when it changes.
     this.#display.setMode(mode);
-    this.#render();
   }
 
   get displayMode(): DisplayModeId {
@@ -1498,22 +1506,25 @@ export class ThreeRuntime implements RuntimeContract {
       return;
     }
     this.#multiPivot.updateMatrixWorld(true);
-    const delta = this.#multiPivot.matrixWorld
-      .clone()
-      .multiply(this.#multiDrag.pivotInitialInverse);
-    const pos = new THREE.Vector3();
-    const quat = new THREE.Quaternion();
-    const scl = new THREE.Vector3();
-    const worldNew = new THREE.Matrix4();
-    const localNew = new THREE.Matrix4();
+    this.#scratchDragDelta.multiplyMatrices(
+      this.#multiPivot.matrixWorld,
+      this.#multiDrag.pivotInitialInverse,
+    );
 
     for (const entry of this.#multiDrag.entries) {
-      worldNew.multiplyMatrices(delta, entry.initialWorldMatrix);
-      localNew.multiplyMatrices(entry.parentInverseWorldMatrix, worldNew);
-      localNew.decompose(pos, quat, scl);
-      entry.object.position.copy(pos);
-      entry.object.rotation.setFromQuaternion(quat, entry.object.rotation.order);
-      entry.object.scale.copy(scl);
+      this.#scratchDragWorld.multiplyMatrices(this.#scratchDragDelta, entry.initialWorldMatrix);
+      this.#scratchDragLocal.multiplyMatrices(
+        entry.parentInverseWorldMatrix,
+        this.#scratchDragWorld,
+      );
+      this.#scratchDragLocal.decompose(
+        this.#scratchDragPos,
+        this.#scratchDragQuat,
+        this.#scratchDragScale,
+      );
+      entry.object.position.copy(this.#scratchDragPos);
+      entry.object.rotation.setFromQuaternion(this.#scratchDragQuat, entry.object.rotation.order);
+      entry.object.scale.copy(this.#scratchDragScale);
       entry.object.updateMatrixWorld(true);
       this.#batcher?.markDirty(entry.object);
     }
@@ -1598,6 +1609,11 @@ export class ThreeRuntime implements RuntimeContract {
 
   /** Re-fit the catch plane to the current content (mount / transform / view). */
   #syncContactShadow(): void {
+    // Skip the O(N) scene AABB walk when contact shadows are disabled.
+    if (this.#contactShadowView?.enabled !== true) {
+      this.#contactShadow.applyView(this.#contactShadowView, this.#emptyBox);
+      return;
+    }
     this.#contactShadow.applyView(this.#contactShadowView, this.#objects.bounds());
   }
 

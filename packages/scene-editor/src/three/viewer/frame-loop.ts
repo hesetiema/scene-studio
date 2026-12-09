@@ -87,9 +87,11 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
     try {
       options.step?.(info);
       // Snapshot: a subscriber may unsubscribe itself or a later one mid-frame.
-      for (const callback of [...subscribers]) {
-        if (!subscribers.has(callback)) continue;
-        callback(info);
+      if (subscribers.size > 0) {
+        for (const callback of [...subscribers]) {
+          if (!subscribers.has(callback)) continue;
+          callback(info);
+        }
       }
       options.draw(info);
     } finally {

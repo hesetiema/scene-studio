@@ -234,12 +234,22 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
     settleFrame = requestAnimationFrame(settleTick);
   };
 
+  const scratchYawOffset = new THREE.Vector3();
+  const scratchFromTarget = new THREE.Vector3();
+  const scratchToTarget = new THREE.Vector3();
+  const scratchTarget = new THREE.Vector3();
+  const scratchFromOffset = new THREE.Vector3();
+  const scratchToOffset = new THREE.Vector3();
+  const scratchDirection = new THREE.Vector3();
+  const scratchPosition = new THREE.Vector3();
+  const scratchTurn = new THREE.Quaternion();
+  const scratchSlerp = new THREE.Quaternion();
+
   const rotateYaw = (radians: number): void => {
     if (radians === 0) return;
     const target = orbit?.target ?? fallbackTarget;
-    const offset = camera.position.clone().sub(target);
-    offset.applyAxisAngle(Y_AXIS, radians);
-    camera.position.copy(target).add(offset);
+    scratchYawOffset.copy(camera.position).sub(target).applyAxisAngle(Y_AXIS, radians);
+    camera.position.copy(target).add(scratchYawOffset);
     camera.lookAt(target);
   };
 
@@ -274,34 +284,31 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
    * same reason model-viewer slerps rather than lerping positions.
    */
   const blendView = (from: CameraView, to: CameraView, p: number): CameraView => {
-    const fromTarget = new THREE.Vector3(...from.target);
-    const toTarget = new THREE.Vector3(...to.target);
-    const target = fromTarget.clone().lerp(toTarget, p);
+    scratchFromTarget.set(from.target[0], from.target[1], from.target[2]);
+    scratchToTarget.set(to.target[0], to.target[1], to.target[2]);
+    scratchTarget.copy(scratchFromTarget).lerp(scratchToTarget, p);
 
-    const fromOffset = new THREE.Vector3(...from.position).sub(fromTarget);
-    const toOffset = new THREE.Vector3(...to.position).sub(toTarget);
-    const fromRadius = fromOffset.length();
-    const toRadius = toOffset.length();
+    scratchFromOffset
+      .set(from.position[0], from.position[1], from.position[2])
+      .sub(scratchFromTarget);
+    scratchToOffset.set(to.position[0], to.position[1], to.position[2]).sub(scratchToTarget);
+    const fromRadius = scratchFromOffset.length();
+    const toRadius = scratchToOffset.length();
     const radius = fromRadius + (toRadius - fromRadius) * p;
 
-    let direction: THREE.Vector3;
     if (fromRadius < 1e-6 || toRadius < 1e-6) {
       // Degenerate (eye sitting on the target): no arc to follow.
-      direction = toOffset.clone().normalize();
+      scratchDirection.copy(scratchToOffset).normalize();
     } else {
-      const turn = new THREE.Quaternion().setFromUnitVectors(
-        fromOffset.normalize(),
-        toOffset.normalize(),
-      );
-      direction = fromOffset
-        .clone()
-        .applyQuaternion(new THREE.Quaternion().slerpQuaternions(IDENTITY, turn, p));
+      scratchTurn.setFromUnitVectors(scratchFromOffset.normalize(), scratchToOffset.normalize());
+      scratchSlerp.slerpQuaternions(IDENTITY, scratchTurn, p);
+      scratchDirection.copy(scratchFromOffset).applyQuaternion(scratchSlerp);
     }
 
-    const position = target.clone().addScaledVector(direction, radius);
+    scratchPosition.copy(scratchTarget).addScaledVector(scratchDirection, radius);
     return {
-      position: [position.x, position.y, position.z],
-      target: [target.x, target.y, target.z],
+      position: [scratchPosition.x, scratchPosition.y, scratchPosition.z],
+      target: [scratchTarget.x, scratchTarget.y, scratchTarget.z],
       fov: from.fov + (to.fov - from.fov) * p,
     };
   };

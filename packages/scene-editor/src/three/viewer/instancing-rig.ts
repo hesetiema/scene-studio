@@ -134,6 +134,7 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
   const subIds = new Map<string, string[]>();
   /** Subtree roots whose world matrices were invalidated outside `sync()`. */
   const dirty = new Set<THREE.Object3D>();
+  let anyNeedsLayout = false;
   let root: THREE.Group | null = null;
 
   function ensureRoot(): THREE.Group {
@@ -284,6 +285,7 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
     batch.entries.delete(id);
     // The freed slot is a gap in the spatial order: re-bucket on the next frame.
     batch.needsLayout = batch.entries.size > chunkSize;
+    if (batch.needsLayout) anyNeedsLayout = true;
     membership.delete(id);
     proxy?.layers.set(0);
 
@@ -301,6 +303,7 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
     membership.clear();
     subIds.clear();
     dirty.clear();
+    anyNeedsLayout = false;
     releaseRootIfEmpty();
   }
 
@@ -347,7 +350,10 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
     batch.slot.set(id, { chunk: chunkIndex, index });
     batch.entries.set(id, object);
     // Only worth a spatial pass once the group needs more than one chunk.
-    if (batch.entries.size > chunkSize) batch.needsLayout = true;
+    if (batch.entries.size > chunkSize) {
+      batch.needsLayout = true;
+      anyNeedsLayout = true;
+    }
     // Off the rendered layer, not out of the graph: raycasting, bounds,
     // framing and export all still see it.
     object.layers.set(BATCH_PROXY_LAYER);
@@ -400,7 +406,9 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
     },
 
     sync(): void {
-      if (dirty.size > 0) {
+      const hadDirty = dirty.size > 0;
+      if (!hadDirty && !anyNeedsLayout) return;
+      if (hadDirty) {
         for (const object of dirty) {
           // `true, true`: a moved group carries its batched children along, and
           // `true` also refreshes any parent whose matrix is stale.
@@ -408,6 +416,7 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
         }
         dirty.clear();
       }
+      anyNeedsLayout = false;
 
       for (const batch of batches.values()) {
         if (batch.needsLayout) {
@@ -418,6 +427,7 @@ export function createInstancingRig(options: InstancingRigOptions): InstancingRi
           // compare still has to run for it.
           if (layout(batch)) continue;
         }
+        if (!hadDirty) continue;
         for (const chunk of batch.chunks) {
           // Static scenes upload nothing: the compare is the whole cost.
           if (!pushMatrices(chunk)) continue;

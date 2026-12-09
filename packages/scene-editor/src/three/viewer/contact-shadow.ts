@@ -226,12 +226,16 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
   let depthTarget: THREE.WebGLRenderTarget | null = null;
   let blurTarget: THREE.WebGLRenderTarget | null = null;
   let dirty = false;
+  const scratchClear = new THREE.Color();
+  const scratchRoots = new Set<THREE.Object3D>();
+  const scratchHidden: THREE.Object3D[] = [];
 
   const disposeTargets = (): void => {
     depthTarget?.dispose();
     blurTarget?.dispose();
     depthTarget = null;
     blurTarget = null;
+    catcherUniforms.uShadow.value = null;
   };
 
   const ensureTargets = (width: number, height: number): void => {
@@ -251,8 +255,9 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
 
   /** Run one pass over `scene` with everything but the content hidden. */
   const renderDepth = (): void => {
-    const roots = new Set<THREE.Object3D>(options.contentRoots?.() ?? []);
-    const hidden: THREE.Object3D[] = [];
+    scratchRoots.clear();
+    for (const root of options.contentRoots?.() ?? []) scratchRoots.add(root);
+    scratchHidden.length = 0;
     for (const child of scene.children) {
       if (!child.visible) continue;
       // The catcher must be hidden too: it is a plane spanning the whole
@@ -260,15 +265,15 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
       // the depth material would give it a uniform alpha over its entire
       // surface. That reads as a soft-edged rectangle of shadow around the
       // model instead of a blob under it.
-      if (child === catcher || !roots.has(child)) {
-        hidden.push(child);
+      if (child === catcher || !scratchRoots.has(child)) {
+        scratchHidden.push(child);
         child.visible = false;
       }
     }
 
     const previousOverride = scene.overrideMaterial;
     const previousTarget = gl!.getRenderTarget();
-    const previousClear = gl!.getClearColor(new THREE.Color());
+    const previousClear = gl!.getClearColor(scratchClear);
     const previousAlpha = gl!.getClearAlpha();
 
     try {
@@ -296,7 +301,9 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
       gl!.setRenderTarget(previousTarget);
       gl!.setClearColor(previousClear, previousAlpha);
       scene.overrideMaterial = previousOverride;
-      for (const child of hidden) child.visible = true;
+      for (const child of scratchHidden) child.visible = true;
+      scratchHidden.length = 0;
+      scratchRoots.clear();
     }
   };
 
@@ -306,7 +313,10 @@ export function createContactShadowRig(options: ContactShadowOptions): ContactSh
       if (requested) reportUnavailable();
       const enabled = requested && canRender;
       catcher.visible = enabled;
-      if (!enabled) return;
+      if (!enabled) {
+        disposeTargets();
+        return;
+      }
 
       // Content footprint, with a floor so a flat or empty document still has
       // a sane frustum instead of a zero-sized one.

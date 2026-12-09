@@ -84,16 +84,16 @@ export function createDisplayRig(options: DisplayRigOptions): DisplayRig {
   let mode: DisplayModeId = "studio";
   let active: THREE.Material | null = null;
 
-  const meshes = (): THREE.Mesh[] => {
-    const found: THREE.Mesh[] = [];
+  const meshes = (): Set<THREE.Mesh> => {
+    const found = new Set<THREE.Mesh>();
     for (const root of store.list()) {
       root.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh === true) found.push(child as THREE.Mesh);
+        if ((child as THREE.Mesh).isMesh === true) found.add(child as THREE.Mesh);
       });
     }
     const batches = batchRoot();
     batches?.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh === true) found.push(child as THREE.Mesh);
+      if ((child as THREE.Mesh).isMesh === true) found.add(child as THREE.Mesh);
     });
     return found;
   };
