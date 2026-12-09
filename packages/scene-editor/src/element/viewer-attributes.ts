@@ -154,9 +154,20 @@ export class ViewerAttributes {
   readonly #host: ViewerAttributesHost;
   /** Signature of the last applied `camera-orbit|-target|-field-of-view` triple. */
   #appliedCameraPose: string | null = null;
+  #shadowAttrOwned = false;
+  #hadDampingAttr = false;
+  #hadLimitsAttr = false;
 
   constructor(host: ViewerAttributesHost) {
     this.#host = host;
+  }
+
+  /** Clear connect-scoped tracking so a reconnect starts clean. */
+  reset(): void {
+    this.#appliedCameraPose = null;
+    this.#shadowAttrOwned = false;
+    this.#hadDampingAttr = false;
+    this.#hadLimitsAttr = false;
   }
 
   #attr(name: string): string | null {
@@ -212,8 +223,9 @@ export class ViewerAttributes {
     const runtime = this.#host.runtime();
     if (!runtime) return;
     const url = (this.#attr("skybox-image") ?? "").trim() || null;
+    const hasExplicitEnvironment = (this.#attr("environment-image") ?? "").trim() !== "";
     runtime.setSkyboxImage?.(url, {
-      asEnvironment: url !== null && this.#environmentImageUrl === null,
+      asEnvironment: url !== null && !hasExplicitEnvironment,
     });
   }
 
@@ -396,8 +408,8 @@ export class ViewerAttributes {
 
   /** `min-field-of-view` / `max-field-of-view`; absent on either side = no clamp. */
   clampFieldOfView(value: number): number {
-    const min = readNumberAttr(this.#host.element, "min-field-of-view", 0);
-    const max = readNumberAttr(this.#host.element, "max-field-of-view", 0);
+    const min = parseAngle(this.#attr("min-field-of-view") ?? undefined) ?? 0;
+    const max = parseAngle(this.#attr("max-field-of-view") ?? undefined) ?? 0;
     const lower = min > 0 ? min : 0;
     const upper = max > 0 ? max : Number.POSITIVE_INFINITY;
     const clamped = Math.min(Math.max(value, lower), upper);
@@ -456,14 +468,24 @@ export class ViewerAttributes {
     if (!runtime) return;
     const intensityAttr = this.#attr("shadow-intensity");
     const softnessAttr = this.#attr("shadow-softness");
-    if (intensityAttr === null && softnessAttr === null) return;
+    if (intensityAttr === null && softnessAttr === null) {
+      if (!this.#shadowAttrOwned) return;
+      this.#shadowAttrOwned = false;
+      const view = runtime.getViewState();
+      const environment = { ...view.environment };
+      delete environment.contactShadow;
+      runtime.applyViewState({ ...view, environment });
+      return;
+    }
 
-    const intensity = clamp01(intensityAttr === null ? 1 : Number(intensityAttr));
+    const intensity = clamp01(intensityAttr === null ? 0 : Number(intensityAttr));
     const view = runtime.getViewState();
     const environment = { ...view.environment };
     if (intensity <= 0) {
+      this.#shadowAttrOwned = false;
       delete environment.contactShadow;
     } else {
+      this.#shadowAttrOwned = true;
       const softness = Number(softnessAttr ?? 1);
       environment.contactShadow = {
         enabled: true,
@@ -488,6 +510,23 @@ export class ViewerAttributes {
     const el = this.#host.element;
     const limits = readOrbitLimits(el);
     const damping = readDamping(el);
+    const effectiveLimits =
+      limits !== undefined
+        ? ((this.#hadLimitsAttr = true), limits)
+        : this.#hadLimitsAttr
+          ? ((this.#hadLimitsAttr = false),
+            {
+              radius: [0, Number.POSITIVE_INFINITY] as [number, number],
+              phi: [0, 180] as [number, number],
+              theta: [Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY] as [number, number],
+            })
+          : undefined;
+    const effectiveDamping =
+      damping !== undefined
+        ? ((this.#hadDampingAttr = true), damping)
+        : this.#hadDampingAttr
+          ? ((this.#hadDampingAttr = false), 0)
+          : undefined;
     // `orbit-sensitivity` follows model-viewer: any finite number, negatives
     // invert the drag. A garbage value falls back to 1 rather than freezing.
     const sensitivity = readNumberAttr(el, "orbit-sensitivity", 1);
@@ -498,8 +537,8 @@ export class ViewerAttributes {
     runtime.setCameraControls?.({
       pan: !el.hasAttribute("disable-pan"),
       zoom: !el.hasAttribute("disable-zoom"),
-      ...(limits === undefined ? {} : { limits }),
-      ...(damping === undefined ? {} : { damping }),
+      ...(effectiveLimits === undefined ? {} : { limits: effectiveLimits }),
+      ...(effectiveDamping === undefined ? {} : { damping: effectiveDamping }),
       ...(Number.isFinite(sensitivity) ? { sensitivity } : {}),
       ...(Number.isFinite(zoomSensitivity) ? { zoomSensitivity } : {}),
       ...(Number.isFinite(panSensitivity) ? { panSensitivity } : {}),

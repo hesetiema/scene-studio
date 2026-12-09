@@ -485,4 +485,32 @@ describe("preview display settings", () => {
       softness: 0.8,
     });
   });
+
+  it("clears contact shadow cleanly when shadow-intensity and shadow-softness are removed", async () => {
+    const { el, fake } = makeElement();
+    el.setAttribute("shadow-intensity", "0.5");
+    el.setAttribute("shadow-softness", "0.7");
+    await connected(el);
+    expect(fake.calls.applyViewState.at(-1)?.environment.contactShadow?.enabled).toBe(true);
+
+    // Removing shadow-intensity while shadow-softness is still present must NOT spike opacity to 1.
+    el.removeAttribute("shadow-intensity");
+    expect(fake.calls.applyViewState.at(-1)?.environment.contactShadow).toBeUndefined();
+
+    el.removeAttribute("shadow-softness");
+    expect(fake.calls.applyViewState.at(-1)?.environment.contactShadow).toBeUndefined();
+  });
+
+  it("removes the mounted canvas on disconnect so reconnect does not stack dead canvases", async () => {
+    const { el } = makeElement();
+    await connected(el);
+    expect(el.querySelectorAll("canvas")).toHaveLength(1);
+
+    el.remove();
+    expect(el.querySelectorAll("canvas")).toHaveLength(0);
+
+    document.body.appendChild(el);
+    await el.ready;
+    expect(el.querySelectorAll("canvas")).toHaveLength(1);
+  });
 });

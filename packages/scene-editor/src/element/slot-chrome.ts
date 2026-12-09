@@ -193,6 +193,9 @@ export class SlotChrome {
     let poster: HTMLElement | null = null;
     let progress: HTMLElement | null = null;
     let error: HTMLElement | null = null;
+    const previousFacing = new Map<HTMLElement, boolean | null>(
+      this.#hotspots.map((h) => [h.el, h.facing]),
+    );
     const hotspots: HotspotAnchor[] = [];
     const owned: Array<{ el: HTMLElement; role: SlotRole }> = [];
 
@@ -226,14 +229,17 @@ export class SlotChrome {
         // is therefore never dimmed.
         normal: parseVector3(child.getAttribute("data-normal")) ?? [0, 1, 0],
         visibilityAttr: child.getAttribute("data-visibility-attribute"),
-        facing: null,
+        facing: previousFacing.get(child) ?? null,
       });
       owned.push({ el: child, role: "hotspot" });
     }
 
     // A different poster node starts a new reveal cycle (model-viewer shows a
     // replacement poster again), while re-collecting the same node preserves it.
-    if (poster !== this.#poster) this.#revealed = poster === null;
+    if (poster !== this.#poster) {
+      this.#cancelPosterFade();
+      this.#revealed = poster === null;
+    }
     this.#poster = poster;
     this.#progressBar = progress;
     this.#errorSlot = error;

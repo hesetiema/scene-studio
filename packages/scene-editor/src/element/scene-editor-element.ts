@@ -109,20 +109,37 @@ export type SceneEditorRuntimeFactory = (
 function lazyGltfLoader(): MinimalGltfLoader {
   type Loader = import("three/examples/jsm/loaders/GLTFLoader.js").GLTFLoader;
   let pending: Promise<Loader> | null = null;
+  let withCredentials: boolean | undefined;
   const decoders: GltfDecoders = {};
-  const push = (loader: Loader): void =>
+  const push = (loader: Loader): void => {
     applyGltfDecoders(loader as unknown as MinimalGltfLoader, decoders);
+    if (withCredentials !== undefined) loader.setWithCredentials(withCredentials);
+  };
   const load = (): Promise<Loader> =>
-    (pending ??= import("three/examples/jsm/loaders/GLTFLoader.js").then((m) => {
-      const loader = new m.GLTFLoader();
-      push(loader);
-      return loader;
-    }));
+    (pending ??= import("three/examples/jsm/loaders/GLTFLoader.js")
+      .then((m) => {
+        const loader = new m.GLTFLoader();
+        push(loader);
+        return loader;
+      })
+      .catch((err) => {
+        pending = null;
+        throw err;
+      }));
   return {
     loadAsync: async (url) => {
       const loader = await load();
       push(loader);
       return loader.loadAsync(url);
+    },
+    load: (url, onLoad, onProgress, onError) => {
+      void load().then(
+        (loader) => {
+          push(loader);
+          loader.load(url, onLoad, onProgress, onError);
+        },
+        (err) => onError?.(err),
+      );
     },
     setDRACOLoader: (value) => {
       decoders.dracoLoader = value;
@@ -132,6 +149,9 @@ function lazyGltfLoader(): MinimalGltfLoader {
     },
     setMeshoptDecoder: (value) => {
       decoders.meshoptDecoder = value;
+    },
+    setWithCredentials: (value) => {
+      withCredentials = value;
     },
   };
 }
@@ -758,9 +778,19 @@ export class SceneEditorElement extends HTMLElement {
     this.#tabHidden = false;
     this.#renderPaused = false;
     this.#deferredSrcLoad = false;
+    this.#documentOwner = null;
+    this.#pendingSrcLoads = 0;
+    this.#deferredLoadDetail = null;
+    this.#srcLoadFailed = false;
+    this.#activeClipName = null;
+    this.#explicitPause = false;
+    this.#warnedSrcChange = false;
     this.#pendingPlugins.length = 0;
     this.#contentLoaded = false;
     this.#slots.reset();
+    this.#attrs.reset();
+    this.#canvas?.remove();
+    this.#canvas = null;
     // Draco/KTX2 each keep a worker alive; the next connect rebuilds the bundle
     // from the attributes anyway.
     this.#decoders?.dispose();
@@ -807,8 +837,13 @@ export class SceneEditorElement extends HTMLElement {
 
   async loadDocument(doc: unknown): Promise<void> {
     this.#assertNotExporting("load a document");
+    const editor = this.#requireEditor();
     // Imperative document wins over the declarative `src` attribute.
     this.#documentOwner = "host";
+    // Drop any uploaded file bundle once the host loads its own document.
+    this.#fileBundle?.dispose();
+    this.#fileBundle = null;
+    this.#fileAssetId = null;
     // Drop a lazy preview that has not fired yet; the host owns the viewport now.
     this.#deferredSrcLoad = false;
     this.#contentLoaded = false;
@@ -825,7 +860,7 @@ export class SceneEditorElement extends HTMLElement {
       // A host document may reference compressed assets too (the studio's own
       // import path does), so the same bundle is resolved here.
       await this.#prepareDecoders();
-      await this.#requireEditor().loadDocument(doc);
+      await editor.loadDocument(doc);
       // Same reason as the `src` path: the document's `view` lands after the
       // `load` event, so display-only attributes are re-asserted afterwards.
       this.#attrs.reassertDisplaySettings();
@@ -854,9 +889,16 @@ export class SceneEditorElement extends HTMLElement {
    */
   async loadFiles(files: readonly File[] | FileList): Promise<void> {
     this.#assertNotExporting("load files");
+    const seq = ++this.#fileBundleSeq;
     const bundle = await createFileBundleUrl(files, {
-      assetIdPrefix: `upload-${++this.#fileBundleSeq}`,
+      assetIdPrefix: `upload-${seq}`,
     });
+    // If disconnected or superseded by a newer `loadFiles()` while bundling,
+    // revoke the orphaned Blob URLs immediately instead of leaking them.
+    if (!this.#editor || seq !== this.#fileBundleSeq) {
+      bundle.dispose();
+      return;
+    }
     const previous = this.#fileBundle;
     this.#fileBundle = bundle;
     this.#fileAssetId = bundle.assetId;
@@ -1907,6 +1949,7 @@ export class SceneEditorElement extends HTMLElement {
       };
       document.addEventListener("visibilitychange", onDocumentHidden, { signal });
       this.#tabHidden = document.hidden === true;
+      if (this.#tabHidden) this.#setRenderingPaused();
     }
   }
 
