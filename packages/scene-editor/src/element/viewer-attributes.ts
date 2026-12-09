@@ -256,21 +256,60 @@ export class ViewerAttributes {
    * renders ~35% darker and more saturated). Documents loaded through
    * `loadDocument()` keep three's default unless the host opts in.
    */
+  #applyToneMapping(runtime: RuntimeContract): void {
+    const mode = this.#attr("tone-mapping") ?? (this.#src() ? "neutral" : null);
+    if (!mode) return;
+    const normalized = normalizeToneMapping(mode);
+    if (normalized) runtime.setToneMapping?.(normalized);
+  }
+
+  #applyExposure(runtime: RuntimeContract): void {
+    const rawExposure = this.#attr("exposure");
+    if (rawExposure === null) return;
+    const exposure = Number(rawExposure);
+    if (Number.isFinite(exposure)) runtime.setExposure?.(exposure);
+  }
+
+  /** Dispatch a single changed display attribute instead of re-running all 8 setters. */
+  applyDisplayAttribute(name: string): void {
+    const runtime = this.#host.runtime();
+    if (!runtime) return;
+    switch (name) {
+      case "tone-mapping":
+        this.#applyToneMapping(runtime);
+        break;
+      case "exposure":
+        this.#applyExposure(runtime);
+        break;
+      case "display-mode":
+        runtime.setDisplayMode?.(displayModeFrom(this.#attr("display-mode")) ?? "studio");
+        break;
+      case "explode":
+        runtime.setExplode?.(explodeFrom(this.#attr("explode")));
+        break;
+      case "shadow-intensity":
+      case "shadow-softness":
+        this.#applyShadowSettings();
+        break;
+      case "variant-name":
+        this.#applyVariantName();
+        break;
+      case "camera-name":
+        this.#applyCameraName();
+        this.applyCameraPose();
+        break;
+      default:
+        this.applyDisplaySettings();
+        break;
+    }
+  }
+
   applyDisplaySettings(): void {
     const runtime = this.#host.runtime();
     if (!runtime) return;
 
-    const mode = this.#attr("tone-mapping") ?? (this.#src() ? "neutral" : null);
-    if (mode) {
-      const normalized = normalizeToneMapping(mode);
-      if (normalized) runtime.setToneMapping?.(normalized);
-    }
-
-    const rawExposure = this.#attr("exposure");
-    if (rawExposure !== null) {
-      const exposure = Number(rawExposure);
-      if (Number.isFinite(exposure)) runtime.setExposure?.(exposure);
-    }
+    this.#applyToneMapping(runtime);
+    this.#applyExposure(runtime);
 
     // Shading overlay + component explode: both presentation-only, both
     // re-asserted after a load (the runtime resets explode on document swap).

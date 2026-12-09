@@ -671,7 +671,7 @@ export class SceneEditorElement extends HTMLElement {
       return;
     }
     if (DISPLAY_ATTRIBUTES.has(name)) {
-      this.#attrs.applyDisplaySettings();
+      this.#attrs.applyDisplayAttribute(name);
       return;
     }
     if (name === "environment-image" || name === "skybox-image") {
