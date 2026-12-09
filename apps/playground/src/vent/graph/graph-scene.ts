@@ -147,8 +147,10 @@ export class GraphScene implements MediaSceneLike {
       m.caclCurrentStyle();
       const media = this.#medias.get(m.id);
       if (!media) continue;
-      media.el.style.left = `${m.screen.x}px`;
-      media.el.style.top = `${m.screen.y}px`;
+      if (m.visible) {
+        media.el.style.left = `${m.screen.x}px`;
+        media.el.style.top = `${m.screen.y}px`;
+      }
       media.update(m);
     }
   }

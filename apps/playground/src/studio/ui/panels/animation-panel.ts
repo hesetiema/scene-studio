@@ -55,7 +55,6 @@ export class AnimationPanel extends BasePanel {
     }
 
     this.#unsubscribe = this.#store.subscribe((next) => this.sync(next));
-    this.#timer = window.setInterval(() => this.syncProgress(), 120);
     this.refresh();
   }
 
@@ -134,6 +133,18 @@ export class AnimationPanel extends BasePanel {
     const speed = document.querySelector<HTMLInputElement>("#anim-speed");
     if (speed && document.activeElement !== speed) speed.value = String(state.animation.speed);
     this.syncText("#anim-speed-val", `${state.animation.speed.toFixed(2)}x`);
+
+    // Poll progress only while a clip is actively playing.
+    const shouldPoll = hasClips && state.animation.playing;
+    if (shouldPoll && this.#timer === null) {
+      this.#timer = window.setInterval(() => {
+        if (!document.hidden) this.syncProgress();
+      }, 120);
+    } else if (!shouldPoll && this.#timer !== null) {
+      window.clearInterval(this.#timer);
+      this.#timer = null;
+      this.syncProgress();
+    }
   }
 
   syncProgress(): void {

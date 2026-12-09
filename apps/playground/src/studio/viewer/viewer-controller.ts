@@ -34,7 +34,7 @@ export class ViewerController {
 
   #unsubscribe: (() => void) | null = null;
   #skeleton: THREE.SkeletonHelper[] = [];
-  #followRaf: number | null = null;
+  #lightFollowActive = false;
 
   constructor(options: ViewerControllerOptions) {
     this.#store = options.store;
@@ -230,36 +230,30 @@ export class ViewerController {
     this.#applyLightTuning(this.#store.state);
   }
 
-  /** 主光贴在相机位置上，方向指向观察目标 —— 相当于「头灯」。 */
+  /** 主光贴在相机位置上，方向指向观察目标 —— 相当于「头灯」。事件驱动，静止时不空转。 */
+  readonly #onLightFollowCamera = (): void => {
+    const rt = this.#getRuntime();
+    if (!rt) return;
+    const light = findDirectionalLight(rt.scene);
+    if (!light || light.position.equals(rt.camera.position)) return;
+    light.position.copy(rt.camera.position);
+    const [tx, ty, tz] = rt.getViewState().camera.target;
+    light.target.position.set(tx, ty, tz);
+    light.target.updateMatrixWorld();
+    rt.render();
+  };
+
   #startLightFollow(): void {
-    if (this.#followRaf !== null) return;
-
-    const tick = (): void => {
-      const rt = this.#getRuntime();
-      if (!rt) {
-        this.#followRaf = null;
-        return;
-      }
-
-      // 相机没动就不重绘，避免挂在 rAF 上持续烧 GPU。
-      const light = findDirectionalLight(rt.scene);
-      if (light && !light.position.equals(rt.camera.position)) {
-        light.position.copy(rt.camera.position);
-        const [tx, ty, tz] = rt.getViewState().camera.target;
-        light.target.position.set(tx, ty, tz);
-        light.target.updateMatrixWorld();
-        rt.render();
-      }
-
-      this.#followRaf = requestAnimationFrame(tick);
-    };
-    this.#followRaf = requestAnimationFrame(tick);
+    if (this.#lightFollowActive) return;
+    this.#lightFollowActive = true;
+    this.#el.addEventListener("camera-change", this.#onLightFollowCamera);
+    this.#onLightFollowCamera();
   }
 
   #stopLightFollow(): void {
-    if (this.#followRaf === null) return;
-    cancelAnimationFrame(this.#followRaf);
-    this.#followRaf = null;
+    if (!this.#lightFollowActive) return;
+    this.#lightFollowActive = false;
+    this.#el.removeEventListener("camera-change", this.#onLightFollowCamera);
   }
 
   #applyTurntable(active: boolean): void {
