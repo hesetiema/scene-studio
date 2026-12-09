@@ -1,1 +1,1 @@
-export const SCENE_EDITOR_VERSION = "0.8.0";
+export const SCENE_EDITOR_VERSION = "0.9.0";

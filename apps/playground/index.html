@@ -889,6 +889,46 @@
                   <button id="gizmo-s" class="tool-btn" title="拖动方块改变大小 [S]">缩放</button>
                   <button id="gizmo-none" class="tool-btn" title="隐藏操作手柄并取消选中">关闭</button>
                 </div>
+                <div class="row">
+                  <span class="row-label" title="控制操作轴对齐世界坐标还是对象自身局部坐标">坐标系</span>
+                </div>
+                <div class="seg">
+                  <button id="gizmo-space-world" class="tool-btn active" title="按场景世界坐标轴变换">
+                    世界
+                  </button>
+                  <button id="gizmo-space-local" class="tool-btn" title="按选中对象自身局部坐标轴变换">
+                    局部
+                  </button>
+                </div>
+                <div class="row">
+                  <span class="row-label" title="拖动操作轴时按固定步长吸附">步进吸附</span>
+                </div>
+                <div class="seg">
+                  <button id="gizmo-snap-off" class="tool-btn active" title="关闭吸附（自由拖动）">
+                    关
+                  </button>
+                  <button
+                    id="gizmo-snap-fine"
+                    class="tool-btn"
+                    title="精细吸附：移动 0.25 / 旋转 15° / 缩放 0.1"
+                  >
+                    细
+                  </button>
+                  <button
+                    id="gizmo-snap-medium"
+                    class="tool-btn"
+                    title="标准吸附：移动 0.5 / 旋转 15° / 缩放 0.25"
+                  >
+                    标准
+                  </button>
+                  <button
+                    id="gizmo-snap-coarse"
+                    class="tool-btn"
+                    title="粗略吸附：移动 1 / 旋转 45° / 缩放 0.5"
+                  >
+                    粗
+                  </button>
+                </div>
               </div>
             </details>
 

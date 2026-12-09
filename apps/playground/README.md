@@ -18,6 +18,7 @@ threading a new top-level folder through the others.
 ```text
 apps/playground/
   index.html      studio（产品本身，对外发布的一页）
+  examples.html   程序化示例页（对外发布，零外部数据依赖）
   vent-demo.html  通风感知 demo（对外发布，读 demo-data 的脱敏快照）
   embed.html      声明式接入参考
   minimal.html    最小宿主
@@ -39,6 +40,7 @@ apps/playground/
       bim/           结构装载（应用级，不进 SDK）
       graph/         与框架无关的图元 / 聚合 / 碰撞层
     embed/    ← embed.html      main.ts
+    examples/ ← examples.html   main.ts
     minimal/  ← minimal.html    main.ts
     perf/     ← perf.html       main.ts
 
@@ -85,7 +87,7 @@ fixture for no structural gain; the entry module is one line inside each page's 
 |---|---|
 | `src/vent/main.ts` | The page: dual view (white massing ↔ floor plan), space double geometry, room outlines, equipment icons, AABB collision folding, bbox framing, camera. No panel, no filter |
 | `src/vent/bim/` | Structure loaders (`Scene.json` + revit floor geometry) — app-level, not SDK. Reads `public/data/vent/` + `public/bim/`, both gitignored; a missing snapshot renders the 准备提示 card |
-| `src/vent/graph/` | The icon layer, framework-agnostic: aggregation chains, quadtree collision, DOM media overlay, state styles |
+| `src/vent/graph/` | The icon layer, framework-agnostic: aggregation chains, quadtree collision, DOM media overlay, state styles (covered by 55 unit tests in `test/vent-graph/`) |
 
 ### Standalone entries
 
@@ -268,7 +270,7 @@ part of the SDK: a host points `decoder-path` at its own copy or at
   (built into three, no asset to fetch) so metals and glass reflect something
   instead of going black. The 灯光 panel's 环境光照 slider writes that field —
   dirty, not undoable, same channel as the backdrop. `0%` is the pre-IBL look;
-  WebGPU and GPU-less runtimes skip the map silently.
+  WebGPU and GPU-less runtimes emit `capability-degraded` (`capability: "ibl"`) instead of failing silently.
 - **Shading and explode are SDK rigs.** `setDisplayMode` / `setExplode` own the override materials
   (one shared material per mode), cover the instancing chunks, restore exactly on `studio` / `0`,
   and re-cover content mounted later. The studio only routes viewer-state slices to them.
@@ -323,11 +325,12 @@ part of the SDK: a host points `decoder-path` at its own copy or at
   against the saved pose (see the `dirty` note in `API.md`), which is what makes the host's
   camera-undo stack able to end at 已保存 instead of at a permanently lit badge.
 - **Object-graph edits go through the commands, never the scene.** 复制 / 删除 / 加立方体 /
-  改父级 all call `addObject` / `removeObject` / `reparent` with DTOs, so each is one undo
-  step and the viewer rebuilds from the document. The id is re-minted (`uniqueId`) rather
-  than reused, and `subtreeIds()` blocks a reparent that would make a cycle — the element
+  改父级 all go through `cloneObject` / `addObject` / `removeObject` / `reparent`, so each is one undo
+  step and the viewer rebuilds from the document. `cloneObject` deep-copies subtrees with fresh ids,
+  and `subtreeIds()` blocks a reparent that would make a cycle — the element
   would throw, but a dropdown that offers an impossible option is a worse UI than one that
-  does not.
+  does not. While an export is running (`el.exporting` / `body[data-exporting="true"]`), editing
+  panels, hotkeys and pending camera commits are locked to prevent racing the serializer.
 - **A conflict is a decision, not a failure.** `applyRemote()` throws synchronously (a
   structured `SceneEditorError` with `detail = { base, incoming, local }`), which is why
   `simulateRemoteChange()` wraps it in try/catch — `.catch()` sees nothing. The studio
@@ -569,9 +572,8 @@ const adapter: FrameworkAdapter = {
 graph.registerMedia("equip", frameworkMedia(adapter));
 ```
 
-> **测试缺口**：`graph/` 是纯逻辑（聚合链、四叉树碰撞、样式合并），但目前**没有单测**——
-> 它随本轮目录整理一起入库时就没有带上，验证只靠 `vent-demo.html` 肉眼比对。
-> 按 `AGENTS.md` 的「性能敏感模块先有特征测试」，这块要补。
+> **测试覆盖**：`graph/` 的纯逻辑（聚合链、四叉树碰撞、样式合并、模型状态）已在
+> `apps/playground/test/vent-graph/` 补齐 **5 个测试文件 / 55 条单测**（`pnpm test` 随仓库一起跑）。
 
 **Revit 楼层几何提取**（离线脚本在内部环境执行，**不随仓库分发**——脚本本身含
 内网地址；思路如下，可在任何有数据权限的环境复现）：

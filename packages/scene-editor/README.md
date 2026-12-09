@@ -6,7 +6,7 @@ JavaScript; give it a document with `loadDocument()` and it is an **editor** wit
 transform gizmos, undo/redo and a host-owned save flow. Both share one document model and one
 runtime contract, so a viewer can grow into an editor without a rewrite.
 
-**Status:** `0.8.0` alpha (`npm install @scenio/scene-editor@0.8.0`); run `npm view @scenio/scene-editor
+**Status:** `0.9.0` alpha (`npm install @scenio/scene-editor@0.9.0`); run `npm view @scenio/scene-editor
 dist-tags` for what is live. The API may still adjust before `1.0.0`; after that, semver applies.
 `three` is a peer dependency you install yourself.
 
@@ -14,12 +14,12 @@ dist-tags` for what is live. The API may still adjust before `1.0.0`; after that
 subtree and a custom node driven by `onFrame()`, built entirely in code so the page needs no model files.
 The [studio](https://hesetiema.github.io/scene-studio/) is the same element with a host UI around it.
 
-**Upgrading from 0.7.x.** Nothing was removed and the document schema still loads: `loadDocument()`
-migrates v1 … v6 by stamping the version, and v6 only *adds* a node type. New surface, all optional:
-`onFrame()` (per-frame callbacks without a clip), `registerObjectFactory()` + `type: "custom"` nodes,
-`cloneObject()` (subtree copy as one undo step), `ThreeRuntime.create()` for an async renderer
-(WebGPU), and the `capability-degraded` event that replaces three silent fallbacks. Every exported
-name from 0.7.x survives; the three entries are unchanged.
+**Upgrading from 0.8.x.** Nothing was removed and schema v6 documents load unchanged. New optional
+surface: multi-object `applyBatchTransform()` (`BatchTransformCommand` with 500 ms sliding merge
+window), gizmo `transform-space` / `setTransformSpace()` (`world` | `local`), `setTransformSnap()`,
+multi-select centroid pivot, static non-variant glTF instancing, `el.exporting` export locking, and
+`BoxHelper` selection highlight. Every exported name from 0.8.x survives; the three entries are
+unchanged.
 
 Repository: <https://github.com/hesetiema/scene-studio> · Issues: <https://github.com/hesetiema/scene-studio/issues>
 
@@ -72,7 +72,7 @@ call `loadDocument()` when the host owns the document.
 
 | Group | Attributes |
 |---|---|
-| Mode | `mode` (`viewer` \| `editor`) — absent means derived: `src` → viewer, `loadDocument()` → editor. The effective value is mirrored to `data-mode` |
+| Mode | `mode` (`viewer` \| `editor`) — absent means derived: `src` → viewer, `loadDocument()` → editor. The effective value is mirrored to `data-mode`. Editor gizmo space: `transform-space` (`world` \| `local`) |
 | Loading | `src`, `loading="lazy"`, `with-credentials`, `reveal` (`auto`/`interaction`/`manual`), `seamless-poster`, `decoder-path`, `decoder-cdn` |
 | Camera | `camera-orbit`, `camera-target`, `field-of-view`, `min/max-field-of-view`, `min/max-camera-orbit`, `camera-damping`, `interpolation-decay` |
 | Rotation | `auto-rotate`, `rotation-per-second`, `auto-rotate-delay` |
@@ -113,8 +113,8 @@ your own endpoint, wire three buttons, persist, and surface failures.
   const redoBtn = document.querySelector("#redo");
   const saveBtn = document.querySelector("#save");
 
-  // Your backend owns the document. loadDocument() validates schema v3
-  // (v1/v2 migrate automatically) and flips this element into editor mode.
+  // Your backend owns the document. loadDocument() validates schema v6
+  // (v1–v5 migrate automatically) and flips this element into editor mode.
   const response = await fetch("/api/scenes/42");
   if (!response.ok) throw new Error(`scene load failed: ${response.status}`);
   await el.ready;
@@ -160,7 +160,7 @@ saved scene without an editor around it.
 
 If your backend does not store a full scene document yet, build one with `createSceneDocument()` (or
 `createDocumentFromAsset()` for a single model) from the core entry instead of hand-writing the
-six-field envelope; `parseSceneDocument()` runs the same validation server-side.
+five-field envelope; `parseSceneDocument()` runs the same validation server-side.
 
 ### Save & conflict
 
@@ -191,21 +191,23 @@ All are `CustomEvent`s on the element; none bubble or compose.
 | `model-visibility` | `{ visible }` | `loaded × in-viewport × poster dismissed` |
 | `visibility-change` | `{ visible }` | Element entered/left the viewport |
 | `play` / `pause` / `loop` / `finished` | transport payloads | Clip started, stopped, wrapped, ended |
+| `capability-degraded` | `{ capability, reason }` | Requested effect fell back (`ibl` / `webgpu` / `contact-shadow`); once per capability |
+| `poster-dismissed` | `{}` | `slot="poster"` overlay dismissed |
 | `error` | `{ code, message, cause? }` | Any SDK failure — the reliable failure channel |
 
 Persist on `view-change`; `view-changing` is for live consumers (remote camera sync, recording, HUD).
 
 ### Document model
 
-A scene is plain JSON validated with zod; nothing GPU-specific is persisted. The six top-level fields
+A scene is plain JSON validated with zod; nothing GPU-specific is persisted. The five top-level fields
 are `schemaVersion` (6), `sceneId`, `revision`, `objects`, `view` (and nothing else). `objects` may
 be `mesh`, `group`, `primitive` (eight procedural shapes) or `custom` (a registered factory name plus
 opaque `params`), carry `assetId`, `parentId`, a partial
 `material` override, `position` / `rotation` / `scale` and `metadata`. `view` holds `camera`,
 `lights` (ambient + directional + optional additional lights) and `environment` (background, grid,
-IBL intensity). `parentId` builds real three.js parenting — a child with a missing parent is promoted
+IBL intensity, optional HDR / skybox / contact shadow). `parentId` builds real three.js parenting — a child with a missing parent is promoted
 to a root, cycles are broken. Object writes (`addObject` / `removeObject` / `reparent` /
-`setMaterial`) are undoable and validated against the same hierarchy rules used on load; consecutive
+`setMaterial` / `cloneObject` / `applyTransform` / `applyBatchTransform`) are undoable and validated against the same hierarchy rules used on load; consecutive
 writes to one object merge into one undo step. View edits mark the document dirty but are not
 undoable. Full field-level signatures are in [API.md](API.md#document-schema-zod).
 
@@ -225,16 +227,17 @@ undoable. Full field-level signatures are in [API.md](API.md#document-schema-zod
   (`executeCommand()`) and key map (`handleKeyDown()`).
 - **Plugins.** Plain `{ id, install(context) }` objects; `install` receives `runtime`, `editor`,
   `on(type, handler)` and `addDisposer(fn)`. `el.use(plugin)` / `el.unuse(id)`.
-- **WebGPU.** Default renderer is WebGL2; opt in through `SceneEditorElement.runtimeFactory` and
-  `await renderer.init()` before returning a `ThreeRuntime`.
+- **WebGPU.** Default renderer is WebGL2; opt in through `ThreeRuntime.create({ canvas, rendererFactory })`
+  (which awaits `renderer.init()` before construction), or pass a pre-initialized `ThreeRuntime` from
+  `SceneEditorElement.runtimeFactory`.
 - **Errors.** Switch on `code`, never on messages. `SceneErrorCode`: `validation`,
   `asset-resolve-failed`, `asset-load-failed`, `render-init-failed`, `lifecycle`, `conflict`.
   `AssetErrorCode`: `asset-not-found`, `asset-resolve-failed`, `asset-load-failed`,
   `asset-unsupported-format`, `asset-disposed`.
 - **BIM / architecture loading is not here.** Revit floor geometry, FBX scene listings and outline
   helpers live in the playground (`apps/playground/src/vent/bim/`), because they serve one product. The
-  package keeps a single, format-agnostic surface: any glTF/OBJ/STL asset you can point at loads
-  through the normal asset pipeline.
+  package keeps a single, format-agnostic surface: `.glb` / `.gltf` load through the built-in loader
+  (and `createUniversalAssetLoader` also supports `.obj` / `.stl`).
 
 ### Entry points
 

@@ -2,7 +2,7 @@
 
 Embeddable 3D scene editor and model viewer for the web. Published as
 [`@scenio/scene-editor`](https://www.npmjs.com/package/@scenio/scene-editor).
-This repo tracks `0.8.0`. Run `npm view @scenio/scene-editor dist-tags` to see what is live.
+This repo tracks `0.9.0`. Run `npm view @scenio/scene-editor dist-tags` to see what is live.
 
 **[Live demo →](https://hesetiema.github.io/scene-studio/)** · [Examples](https://hesetiema.github.io/scene-studio/examples.html) · [![Pages](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml/badge.svg)](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml) — the studio with a sample model loaded, a [programmatic examples page](https://hesetiema.github.io/scene-studio/examples.html) (eight primitives, a cloned subtree, a custom node driven by `onFrame` — no data dependency, works on a fresh clone), plus the [vent demo](https://hesetiema.github.io/scene-studio/vent-demo.html) on a sanitized snapshot. Everything else in `apps/playground` is a local test host.
 
@@ -95,7 +95,7 @@ The host owns the document, the backend and the buttons. The SDK never talks to 
 </script>
 ```
 
-Editing is document-driven (`loadDocument` with a schema-v3 JSON), headless-first, and host-owned
+Editing is document-driven (`loadDocument` with a schema-v6 JSON; v1–v5 migrate automatically), headless-first, and host-owned
 for persistence: on a revision mismatch your server rejects, you surface a structured conflict and
 the user decides — the SDK never auto-merges. The full host contract (undo/redo buttons, events,
 document model, assets, upload/export, plugins, errors) lives in
@@ -110,8 +110,8 @@ document model, assets, upload/export, plugins, errors) lives in
 - `docs/` — architecture, highlights, measured benchmarks
 - `scripts/` — release-metadata guard and npm pack smoke test
 
-`three` is a peer dependency and only imported under `packages/scene-editor/src/three/`;
-the core and element entries never touch a renderer.
+`three` is a peer dependency and only imported statically under `packages/scene-editor/src/three/`
+and `packages/scene-editor/src/assets/`; the core and runtime layers never touch a renderer.
 
 ## Develop
 
@@ -139,8 +139,17 @@ the browser e2e suites target the studio, the minimal host page, the examples pa
 
 ## Status and roadmap
 
-`0.8.0` alpha is in this repo; `0.7.1` is the current npm `latest`. The API may still shift before
+`0.9.0` alpha is tracked in this repo;
+run `npm view @scenio/scene-editor dist-tags` for what is live on npm. The API may still shift before
 `1.0.0`; after that, semver applies.
+
+- **`0.9.0`** — multi-object `applyBatchTransform()` (`BatchTransformCommand`
+  with sliding merge window), gizmo `local`/`world` space (`transform-space` / `setTransformSpace`),
+  snap increments (`setTransformSnap`) and multi-select centroid pivot; static non-variant glTF
+  instancing; full export locking (`el.exporting` / `data-exporting`) that freezes controls,
+  animations and edits while exporting; `BoxHelper` selection highlight; CI E2E coverage for
+  `examples`, `viewer-mode` and `decoders`; and a round of P0 reliability fixes and P1 performance
+  optimizations.
 
 - **`0.8.0`** — three extension seams and two editing gaps closed. `onFrame(cb)` runs callbacks between
   the mixer and the draw, on the same rAF as playback (no subscribers, no loop) — the "animate without

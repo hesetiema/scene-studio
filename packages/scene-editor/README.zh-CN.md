@@ -4,7 +4,7 @@
 全部靠属性配置、页面不用写 JavaScript；用 `loadDocument()` 给它一份文档就是**编辑器**，带选择、gizmo 变换、
 撤销/重做和宿主驱动的保存流程。两种形态共用同一套文档模型与 runtime 契约，查看器要升级成编辑器不必重写。
 
-**状态：** 仓库内为 `0.8.0` alpha（`npm install @scenio/scene-editor@0.8.0`；线上版本以
+**状态：** 仓库内为 `0.9.0` alpha（`npm install @scenio/scene-editor@0.9.0`；线上版本以
 `npm view @scenio/scene-editor dist-tags` 为准）。
 `1.0.0` 之前 API 仍可能调整，之后遵循 semver。`three` 是需要你自己安装的 peer dependency。
 
@@ -12,11 +12,10 @@
 `onFrame()` 驱动的自定义节点，全部用代码建场景，不依赖任何模型文件。[工作台](https://hesetiema.github.io/scene-studio/)
 是同一个元素外面套一层宿主 UI。
 
-**从 0.7.x 升级。** 没有删除任何导出，文档也照样能读：`loadDocument()` 会把 v1 … v6 逐级盖上版本号，
-而 v6 只是**新增**了一种节点类型。新增能力全部可选：`onFrame()`（没有动画 clip 也能逐帧执行）、
-`registerObjectFactory()` + `type: "custom"` 节点、`cloneObject()`（整棵子树一次撤销的复制）、
-`ThreeRuntime.create()`（异步渲染器，WebGPU）、以及取代三处静默回退的 `capability-degraded` 事件。
-三个公开入口不变。
+**从 0.8.x 升级。** 没有删除任何导出，schema v6 文档无需改动。新增可选能力：多对象批量变换
+`applyBatchTransform()`（`BatchTransformCommand` + 500ms 滑动合并窗口）、gizmo `transform-space` /
+`setTransformSpace()`（`world` | `local`）、`setTransformSnap()`、多选质心轴心、静态无变体 glTF
+实例合批、`el.exporting` 导出期全链路锁定，以及 `BoxHelper` 选中高亮。三个公开入口不变。
 
 仓库：<https://github.com/hesetiema/scene-studio> · 问题反馈：<https://github.com/hesetiema/scene-studio/issues>
 
@@ -66,7 +65,7 @@ SSR 安全。之后下面的一切都只是声明式 HTML 或普通 DOM 代码�
 
 | 分组 | 属性 |
 |---|---|
-| 形态 | `mode`（`viewer` \| `editor`）——不写时自动推导：`src` 预览为 viewer，`loadDocument()` 为 editor；生效值同步到 `data-mode` |
+| 形态 | `mode`（`viewer` \| `editor`）——不写时自动推导：`src` 预览为 viewer，`loadDocument()` 为 editor；生效值同步到 `data-mode`。编辑态操作轴坐标系：`transform-space`（`world` \| `local`） |
 | 加载 | `src`、`loading="lazy"`、`with-credentials`、`reveal`（`auto`/`interaction`/`manual`）、`seamless-poster`、`decoder-path`、`decoder-cdn` |
 | 相机 | `camera-orbit`、`camera-target`、`field-of-view`、`min/max-field-of-view`、`min/max-camera-orbit`、`camera-damping`、`interpolation-decay` |
 | 旋转 | `auto-rotate`、`rotation-per-second`、`auto-rotate-delay` |
@@ -104,7 +103,7 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
   const redoBtn = document.querySelector("#redo");
   const saveBtn = document.querySelector("#save");
 
-  // 文档由你的后端持有。loadDocument() 校验 schema v3（v1/v2 自动迁移），
+  // 文档由你的后端持有。loadDocument() 校验 schema v6（v1–v5 自动迁移），
   // 并把同一个元素切到编辑器模式。
   const response = await fetch("/api/scenes/42");
   if (!response.ok) throw new Error(`场景加载失败：${response.status}`);
@@ -149,7 +148,7 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
 适合「把已保存的场景展示出来」，不必再套一层编辑器 UI。
 
 如果你的后端还没有存完整的场景文档，用 core 入口的 `createSceneDocument()`（单个模型用
-`createDocumentFromAsset()`）生成，不必手写六字段信封；服务端可以用 `parseSceneDocument()`
+`createDocumentFromAsset()`）生成，不必手写五字段信封；服务端可以用 `parseSceneDocument()`
 跑同一套校验。
 
 ### 保存与冲突
@@ -180,19 +179,21 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
 | `model-visibility` | `{ visible }` | `loaded × 视口内 × 海报已消失` |
 | `visibility-change` | `{ visible }` | 元素进入 / 离开视口 |
 | `play` / `pause` / `loop` / `finished` | 播放传输数据 | clip 开始、停止、循环、播完 |
+| `capability-degraded` | `{ capability, reason }` | 渲染能力降级（`ibl` / `webgpu` / `contact-shadow`），每能力最多一次 |
+| `poster-dismissed` | `{}` | `slot="poster"` 海报浮层已关闭 |
 | `error` | `{ code, message, cause? }` | 任何 SDK 失败，可靠的失败通道 |
 
 持久化用 `view-change`；`view-changing` 给实时消费方（远程相机同步、录制、HUD）。
 
 ### 文档模型
 
-场景是普通 JSON，由 zod 校验，不持久化任何 GPU 相关内容。顶层六个字段：`schemaVersion`（6）、
+场景是普通 JSON，由 zod 校验，不持久化任何 GPU 相关内容。顶层五个字段：`schemaVersion`（6）、
 `sceneId`、`revision`、`objects`、`view`。`objects` 可以是 `mesh` / `group` / `primitive`
 （8 种程序化几何）或 `custom`（工厂名 + 不透明 `params`），可带 `assetId`、`parentId`、部分
 `material` 覆盖、`position` / `rotation` / `scale` 与 `metadata`。`view` 含 `camera`、`lights`
 （环境光 + 平行光 + 可选附加灯）与
-`environment`（背景、网格、IBL 强度）。`parentId` 建立真实的 three.js 父子关系：父加载失败时子提升为根，
-成环时断开。`addObject` / `removeObject` / `reparent` / `setMaterial` 全部可撤销，并复用装载时的层级
+`environment`（背景、网格、IBL 强度，以及可选 HDR / 天空盒 / 接触阴影）。`parentId` 建立真实的 three.js 父子关系：父加载失败时子提升为根，
+成环时断开。`addObject` / `removeObject` / `reparent` / `setMaterial` / `cloneObject` / `applyTransform` / `applyBatchTransform` 全部可撤销，并复用装载时的层级
 校验；同一对象的连续写入会合并成一步撤销。视角编辑会置脏但不进撤销栈。字段级签名见
 [API.md](API.md#document-schema-zod)。
 
@@ -210,15 +211,15 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
   都由宿主提供。
 - **插件**：形如 `{ id, install(context) }` 的普通对象，context 提供 `runtime`、`editor`、
   `on(type, handler)`、`addDisposer(fn)`；`el.use(plugin)` / `el.unuse(id)`。
-- **WebGPU**：默认 WebGL2，可通过 `SceneEditorElement.runtimeFactory` 接入，返回 `ThreeRuntime`
-  前必须 `await renderer.init()`。
+- **WebGPU**：默认 WebGL2，可通过 `await ThreeRuntime.create({ canvas, rendererFactory })` 异步初始化
+  （在构造前完成 `await renderer.init()`），或将已就绪的 `ThreeRuntime` 从 `SceneEditorElement.runtimeFactory` 返回。
 - **错误**：按 `code` 分支，不要解析 message。`SceneErrorCode`：`validation`、
   `asset-resolve-failed`、`asset-load-failed`、`render-init-failed`、`lifecycle`、`conflict`；
   `AssetErrorCode`：`asset-not-found`、`asset-resolve-failed`、`asset-load-failed`、
   `asset-unsupported-format`、`asset-disposed`。
 - **BIM / 建筑加载不在这个包里**：Revit 楼层几何、FBX 场景清单与 outline 工具住在 playground
-  （`apps/playground/src/vent/bim/`），因为它们只服务一个产品。包面保持单一、与格式无关：任何能给出
-  URL 的 glTF/OBJ/STL 资产都走常规资产管线。
+  （`apps/playground/src/vent/bim/`），因为它们只服务一个产品。包面保持单一、与格式无关：内置加载器支持
+  `.glb` / `.gltf`（`createUniversalAssetLoader` 另支持 `.obj` / `.stl`）。
 
 ### 入口
 

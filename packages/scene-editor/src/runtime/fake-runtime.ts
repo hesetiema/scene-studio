@@ -19,6 +19,8 @@ import type {
   DisplayModeId,
   ToneMappingMode,
   Transform,
+  TransformSnap,
+  TransformSpace,
 } from "./runtime-contract";
 import { TypedEventBus } from "./typed-event-bus";
 
@@ -51,6 +53,8 @@ export class FakeRuntime implements RuntimeContract {
     setSkyboxImage: [] as Array<{ url: string | null; asEnvironment: boolean }>,
     frameViewer: 0,
     setInteractive: [] as boolean[],
+    setTransformSpace: [] as TransformSpace[],
+    setTransformSnap: [] as TransformSnap[],
     setInstancing: [] as boolean[],
     setRenderingPaused: [] as boolean[],
     setCameraByName: [] as Array<string | null>,
@@ -89,6 +93,8 @@ export class FakeRuntime implements RuntimeContract {
   viewChangeOnApply = false;
   #view: ViewState = createDefaultViewState();
   #liveViewEvents = false;
+  #transformSpace: TransformSpace = "world";
+  #transformSnap: TransformSnap = {};
 
   async loadDocument(doc: SceneDocument): Promise<void> {
     this.calls.loadDocument.push(doc);
@@ -414,6 +420,24 @@ export class FakeRuntime implements RuntimeContract {
 
   get liveViewEvents(): boolean {
     return this.#liveViewEvents;
+  }
+
+  get transformSpace(): TransformSpace {
+    return this.#transformSpace;
+  }
+
+  setTransformSpace(space: TransformSpace): void {
+    this.#transformSpace = space;
+    this.calls.setTransformSpace.push(space);
+  }
+
+  get transformSnap(): TransformSnap {
+    return { ...this.#transformSnap };
+  }
+
+  setTransformSnap(snap: TransformSnap): void {
+    this.#transformSnap = { ...this.#transformSnap, ...snap };
+    this.calls.setTransformSnap.push({ ...snap });
   }
 
   /** Test helper: pretend the camera moved (auto-rotate / damping sample). */

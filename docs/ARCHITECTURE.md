@@ -51,11 +51,11 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 | 层 | 目录 | 规模 |
 |---|---|---|
-| core | `src/core/`（schema、迁移、层级、命令、历史） | 1 313 行 |
-| runtime 契约 | `src/runtime/`（facade、controller、selection、plugin、FakeRuntime） | 2 429 行 |
-| element | `src/element/`（element 2 095 行 + slot-chrome 629 + viewer-attributes 573 + attribute-math 108） | 3 521 行 |
-| three | `src/three/`（`three-runtime.ts` 1 498 行 + `assembly.ts` 装配 + `viewer/` 21 个单职责模块 + `viewer/instancing/` 三个合批部件） | 8 097 行 |
-| assets | `src/assets/`（cache、loader、variants、解码器懒装配） | 1 273 行 |
+| core | `src/core/`（schema、迁移、层级、命令、历史） | 1 438 行 |
+| runtime 契约 | `src/runtime/`（facade、controller、selection、plugin、FakeRuntime） | 2 491 行 |
+| element | `src/element/`（element 2 252 行 + slot-chrome 636 + viewer-attributes 651 + attribute-math 108） | 3 760 行 |
+| three | `src/three/`（`three-runtime.ts` 1 747 行 + `assembly.ts` 装配 + `viewer/` 21 个单职责模块 + `viewer/instancing/` 三个合批部件） | 8 911 行 |
+| assets | `src/assets/`（cache、loader、variants、解码器懒装配） | 1 399 行 |
 
 ---
 
@@ -71,7 +71,7 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 | 6 | **按需渲染 + 三个互斥的相机占用者** | 只在需要时出帧（阻尼收敛、转台、位姿缓动）；离屏/隐藏标签页停画，恢复补一帧 | 状态机比"永远 rAF"复杂，见 `camera-rig.ts` |
 | 7 | **资源所有权显式化** | `AssetCache` 引用计数、材质按实例 clone、token 做 last-call-wins（换 HDR 时旧图自 dispose） | 卸载要靠 `flushDisposers()`，有硬门禁钉住 |
 | 8 | **对标而非重写** | gizmo/orbit/picking/glTF 加载用 three 官方 addon；只自研 schema、历史、元素契约、缓存与生命周期 | 受 three 版本牵制 → CI 用版本矩阵提前报警 |
-| 9 | **渐进降级不发谎** | 无 GPU 上下文时 IBL/接触阴影静默降级；没有 `IntersectionObserver` 按「在视口内」处理；无动画 rig 直接报空列表 | 降级路径都要有单测 |
+| 9 | **渐进降级不发谎** | 无 GPU 上下文或 WebGPU 回退时通过 `capability-degraded` 明确上报降级（见决策 23）；没有 `IntersectionObserver` 按「在视口内」处理；无动画 rig 直接报空列表 | 降级路径都要有单测 |
 | 10 | **形态是模式，不是第二套代码** | `mode` 由文档归属推导（`src` → viewer，`loadDocument` → editor），viewer 连 TransformControls 都不加载；点选/快捷键/选择态统一挂在模式上 | 自定义 `runtimeFactory` 必须转发 `interactive`，否则 viewer 里会冒出 gizmo |
 | 11 | **压缩格式的「配置」由 SDK 翻译成「实例」，但保持 opt-in** | three 要的是构造好的 `DRACOLoader` / `KTX2Loader` / `MeshoptDecoder`；`decoder-path` 用一个 base URL 把它们按需装出来，`decoder-cdn` 指向钉死 three 版本的 CDN | 一旦开启，首次加载会先拉 three 的 addon chunk + Meshopt wasm；KTX2 依赖 `RuntimeContract.renderer` 做 `detectSupport`，没有 renderer 的运行时只能跳过 |
 | 12 | **合批换「谁画」，不换对象模型** | 每个文档对象仍是自己的 `Object3D`：位姿、材质、拾取、导出、撤销全不变；同几何同材质的实例被吸收进 `InstancedMesh`，代理对象只是移到专用 layer 上（主相机不画，`Raycaster` 显式 `enableAll()` 后仍能命中）。分块按**世界坐标**而不是文档顺序：一块一个网格单元，成员按单元排序后填块 | 丢掉逐实例排序，所以透明材质不参与；分块只按加入/移除触发重排，被拖动过的实例留在旧块里（包围球随之变大，不会错剔，只是剔得不紧）；代理留在 layer 1 这件事是宿主可见的事实——全场景 raycast 必须 `layers.enableAll()`，包内 `picker.ts` 已处理 |
@@ -95,14 +95,14 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 1. **双形态单内核**：`<scene-editor src>` 与完整编辑器共用同一文档/历史/选择链路，没有 fork；**形态差异落到 `mode`**——同一份文档加 `mode="viewer"` 就丢掉 gizmo、点选和编辑快捷键，`ThreeRuntime` 连 TransformControls 都不加载（`interactive: false`），因此查看器页面不存在"被误选中的坐标轴"。
 2. **model-viewer 语义级对标**：`camera-orbit`/`field-of-view`/`auto-rotate`/`reveal`/`poster`/hotspot/`variant-name`/`camera-name`/`shadow-*` 等同名同义；取景复刻 `updateFraming()`，接触阴影复刻 `Shadow` 算法（地面正交相机朝上 + 高度写 alpha）。并排对照结论见 [TODOS.md](../TODOS.md) 第三节（对照页已移除）。
-3. **可测性作为一等功能**：380 个单测（37 个文件）覆盖用户可见契约——元素属性与事件、文档模型与迁移、资产解析、headless facade；内部 rig / controller 的实现细节不再单独建用例。`FakeRuntime` 让编辑器逻辑不需要浏览器。
+3. **可测性作为一等功能**：SDK **559 个单测（57 个文件）**覆盖用户可见契约——元素属性与事件、文档模型与迁移、资产解析、headless facade、批量变换与导出保护；playground `vent/graph` 另有 **55 个单测（5 个文件）**。`FakeRuntime` 让编辑器逻辑不需要浏览器。
 4. **质量门禁分层**：单测（three 版本矩阵）→ critical e2e → 视觉回归（SwiftShader、仅 canvas、1% 容差）→ 性能门禁（含 unload-zero 硬断言）→ `npm pack` 消费者冒烟 → 发布元数据一致性。
 5. **卸载零泄漏是断言，不是愿望**：`perf.spec.ts` 要求 `flushDisposers()` 后对象表清空、几何计数回到基线。
 6. **失败是可见状态**：`error` 事件之外还有 `slot="error"`（无该 slot 时自绘消息），空白画布不再是一种"正常结果"。
 7. **踩坑被固化成规则**：例如 `touch-action` 会被两个 three addon 在 `connect()` 里硬写 `none`，于是有了 `touch-action-owner.ts`（观察者纠偏，同值不重写）；阻尼收敛循环自己不动 `update()`，避免一帧衰减两次。
 8. **5 000 个对象 = 13 次 draw call，而且还能被剔除**：同几何同材质的实例自动合成按空间分块的 `InstancedMesh`（`perf.html?instancing=0` 可同页对照），5k 场景 p95 从 28.1 ms 回到 17.0 ms（vsync 到顶）、装载从 536 ms 降到 288 ms，近景只提交 18 432 个三角形而不是全部 60 000；而对象仍然可点选、可拖动、可导出、可撤销。取舍写在决策 12 与 §6。
 9. **同一份文档的资源开销随规模变平**：占位体几何/材质按内容共享，5 000 个盒子只分配 1 个 buffer + 1 个材质（JS 堆 26.5 MB → 11.0 MB，`perf.html` 断言 `geometries === 1`）；资产内部同材质 mesh 静态合并（200 → 1 个 mesh，约 25 ms）；拾取对 >2 000 三角形的网格自动上 BVH（130 560 三角形：单次拾取 12.0 ms → 0.10 ms，BVH 33 kB gzip 动态加载）。
-10. **小包体、小权限**：core 入口 gzip 13.8 kB（含解码器装配，解码器本体不在包里）；`three` 是 peer，不打包；元素路径默认不引外部资源（内置中性影棚 IBL、内置解码器以外零网络）。压缩资产是唯一的例外，而且要显式写 `decoder-path` / `decoder-cdn` 才会发生。
+10. **小包体、小权限**：core 入口 gzip 15.4 kB（含解码器装配与光照预设，解码器本体不在包里）；`three` 是 peer，不打包；元素路径默认不引外部资源（内置中性影棚 IBL、内置解码器以外零网络）。压缩资产是唯一的例外，而且要显式写 `decoder-path` / `decoder-cdn` 才会发生。
 
 ---
 
@@ -169,8 +169,8 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 | 层 | 数量 | 耗时 |
 |---|---|---|
-| 单元测试（vitest） | **513 通过 / 47 文件**（用户可见契约；内部 rig / controller 用例已精简） | ≈73 s |
-| e2e（Playwright：critical / decoders / embed / examples / variants / viewer / visual / perf） | 16 用例 / 8 个 spec（`playwright test --list` 实测；原 25 个 `?demo=` 场景用例与 playground 面板细节用例已移除，visual / perf 为独立项目） | CI 三个 job |
+| 单元测试（vitest） | SDK **559 通过 / 57 文件** + playground **55 通过 / 5 文件**（合计 **614 通过 / 62 文件**） | SDK ≈54 s / PG ≈1.2 s |
+| e2e（Playwright：critical / decoders / embed / examples / variants / viewer / visual / perf） | **17 用例 / 8 个 spec**（`critical-flows` 3 / `decoders` 2 / `embed` 1 / `examples` 3 / `perf` 1 / `variants` 1 / `viewer-mode` 1 / `visual` 5；visual / perf 为独立项目） | CI 三个 job |
 | 视觉基线 | 4 张 canvas-only 截图 | SwiftShader |
 | 性能门禁 | 本地 p95 ≤ 40 ms、首帧 ≤ 3 s（设计目标 2 s，见 5.2 末段）；CI（SwiftShader）≤ 500 ms / ≤ 15 s，unload-zero 精确断言 | — |
 
@@ -178,7 +178,7 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 ```bash
 pnpm install && pnpm build
-pnpm test                 # 513 单测
+pnpm test                 # 614 单测（SDK 559 + playground 55）
 pnpm test:perf            # 1k 对象：首帧、p95、draw calls、unload-zero
 pnpm test:e2e:visual      # 视觉回归（需 Playwright 浏览器）
 # 手工：pnpm --filter @scenio/playground dev → http://127.0.0.1:3000/perf.html?objects=5000
@@ -189,10 +189,10 @@ pnpm test:e2e:visual      # 视觉回归（需 Playwright 浏览器）
 
 ## 6. 已知边界
 
-- 合批只覆盖**程序化几何/占位体**（`BoxGeometry` 之类有 `parameters` 的几何 + 可指纹化的材质）。glTF 资产、透明材质、带 `clippingPlanes` 等不可指纹字段的材质一律不参与。资产内部的「同材质多 mesh」由静态合并补上，但带 clip / 变体 / 蒙皮 / morph 的资产不合并——那类资产仍逐 mesh 提交。
+- 合批覆盖**程序化几何/占位体**（`BoxGeometry` 之类有 `parameters` 的几何 + 可指纹化的材质）以及**静态无变体 glTF 资产子树**（按 `(assetId, sub-mesh, material)` 合批）。带动画、带 `KHR_materials_variants`、蒙皮、透明材质或含 `clippingPlanes` 等不可指纹字段的材质不参与合批；单资产内部的「同材质多 mesh」由静态合并补上（同样跳过带 clip / 变体 / 蒙皮 / morph 的资产）。
 - 合批的剔除是**块级**，不是实例级：一块最多 256 个实例共用一个包围球，所以近景仍会多提交一块的量（5k 实测 18 432 / 60 000）；块也不做逐实例排序——这正是透明材质被排除的原因。想再往下压只能上 GPU 侧剔除（`BatchedMesh`）或把块切得更小，两者都要用 draw call 或内存换。
 - 压缩资产要显式开启（`decoder-path` / `decoder-cdn`）：默认不发任何请求，所以一个 Draco GLB 在不写属性时仍然打不开——只是现在会明确告诉你缺什么。KTX2 还需要运行时有 renderer（`detectSupport` 要探设备格式）。
 - 进度条的解析阶段（GLB → 场景图）无法细分，大文件在最后一跳会有停顿。
-- 动画一次一个 clip（可交叉淡入），不支持多 clip 叠加混播；无 AR/XR（明确不做）。
+- 动画同时只播放一个对象的 mixer（该对象内支持多 clip 权重混播 `playAnimationBlend` 与交叉淡入）；无 AR/XR（明确不做）。
 - 资产静态合并只在挂载时算一次，之后不重建：变体切换会改写每节点材质，所以声明了变体的资产直接跳过合并；带 clip 的资产同理（动画要能驱动子节点）。
 - WebGPU 只保证 `rendererFactory` 接缝可用，CI 不测。

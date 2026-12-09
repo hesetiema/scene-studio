@@ -27,10 +27,10 @@ pnpm test:e2e
 
 | URL | 画面 |
 |-----|------|
-| `/?scene=default` | 夹具：网格 + 两个蓝盒 + icosahedron 资源 |
-| `/?select=box-1` | box-1 选中 + Transform gizmo |
-| `/?select=box-1&move=1,0.5,0&rot=0,0.8,0&scale=1.2,1.2,1.2` | 变换后 |
-| `/?select=box-2` | box-2 选中 |
+| `/?scene=default&mode=editor` | 夹具：网格 + 两个蓝盒 + icosahedron 资源 |
+| `/?select=box-1&mode=editor` | box-1 选中 + Transform gizmo |
+| `/?select=box-1&mode=editor&move=1,0.5,0&rot=0,0.8,0&scale=1.2,1.2,1.2` | 变换后 |
+| `/?select=box-2&mode=editor` | box-2 选中 |
 
 基线在 `e2e/visual/__screenshots__/visual/`。CI 的 `visual` job 会执行同一命令并上传失败产物。
 

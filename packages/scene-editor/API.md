@@ -1,6 +1,6 @@
 # API reference — @scenio/scene-editor
 
-Version: `0.8.0`. Types are the contract; runtime values match the names below. Three entry points: `.` (core), `./element`, `./three`. The package ships no stylesheet; layout is the host's job.
+Version: `0.9.0`. Types are the contract; runtime values match the names below. Three entry points: `.` (core), `./element`, `./three`. The package ships no stylesheet; layout is the host's job.
 
 Docs: [English README](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.md) · [简体中文](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.zh-CN.md) · [Project overview](https://github.com/hesetiema/scene-studio/blob/main/README.md)
 
@@ -30,6 +30,7 @@ const editor = createSceneEditor({ runtime }); // RuntimeContract required
 | `toggle` | `(id: string) => void` | Flip membership |
 | `clearSelection` | `() => void` | |
 | `applyTransform` | `(id, from, to) => void` | One undoable command |
+| `applyBatchTransform` | `(transforms: readonly { id, from, to }[]) => void` | One atomic undoable command across multiple objects (single item delegates to `applyTransform`) |
 | `addObject` | `(dto) => Promise<void>` | Mounts, then appends to the document. Rejects on duplicate id / missing parent / invalid DTO; the document is never given an object whose asset failed |
 | `removeObject` | `(id) => void` | Removes the object **and its subtree**, children first. One undo step; undo restores the original array order |
 | `reparent` | `(id, parentId) => void` | `undefined` = scene root. Rejects missing parents, self-parenting and cycles |
@@ -53,7 +54,7 @@ means "absorbed" — the absorbed command's effect stays, its history entry does
 | getters | `canUndo` `canRedo` `dirty` `revision` `selectedIds` `runtime` | |
 | `destroy` | `() => void` | Idempotent: tears down plugins, flushes controller + runtime disposers, clears handlers. Later calls throw `lifecycle` |
 
-**`SceneEditorEventMap`** (all plain payloads, no CustomEvent): `selection-change` `{ids}` · `history-change` `{canUndo, canRedo, dirty, lastCommand?}` · `document-dirty` `{dirty}` (emitted only on false↔true crossings) · `save-request` `{reason: "manual", document, revision}` · `view-change` `{view: ViewState, source: "interaction" | "api" | "load"}` · `view-changing` `{view: ViewState}` (opt-in, high frequency) · `camera-change` `{position, target, fov}` (always on, camera-only) · `environment-change` `{environment, source: "api" | "load"}` (edge-triggered) · `progress` `{totalProgress, reason}` · `load` `{sceneId}` · `play` `{objectId, index, name}` · `pause` `{}` · `loop` `{count, name}` · `finished` `{objectId, name}` · `visibility-change` `{visible: boolean}` (**element-only** — the facade has no DOM and never emits it) · `model-visibility` `{visible: boolean}` (element-only; `loaded` × in-viewport × poster dismissed) · `error` `{code, message, cause?}`.
+**`SceneEditorEventMap`** (all plain payloads, no CustomEvent): `selection-change` `{ids}` · `history-change` `{canUndo, canRedo, dirty, lastCommand?}` · `document-dirty` `{dirty}` (emitted only on false↔true crossings) · `save-request` `{reason: "manual", document, revision}` · `view-change` `{view: ViewState, source: "interaction" | "api" | "load"}` · `view-changing` `{view: ViewState}` (opt-in, high frequency) · `camera-change` `{position, target, fov}` (always on, camera-only) · `environment-change` `{environment, source: "api" | "load"}` (edge-triggered) · `progress` `{totalProgress, reason}` · `load` `{sceneId}` · `play` `{objectId, index, name}` · `pause` `{}` · `loop` `{count, name}` · `finished` `{objectId, name}` · `capability-degraded` `{capability: "ibl" | "webgpu" | "contact-shadow", reason}` · `poster-dismissed` `{}` (element-only) · `visibility-change` `{visible: boolean}` (**element-only** — the facade has no DOM and never emits it) · `model-visibility` `{visible: boolean}` (element-only; `loaded` × in-viewport × poster dismissed) · `error` `{code, message, cause?}`.
 
 `SceneEditorElementEventMap` = the map above, with `load` widened to `{sceneId, url: string | null}`, plus `scene-ready: null`. It is the typed source for `el.addEventListener(...)`.
 
@@ -82,10 +83,10 @@ Also exported: `handleEditorKeyCommand(target, event)` — the raw key-mapping f
 | Export | Kind | Description |
 |---|---|---|
 | `SceneDocumentSchema` | `z.ZodType<SceneDocument>` | Strict object: `schemaVersion` (literal 6), `sceneId`, `revision`, `objects[]`, `view` |
-| `ViewStateSchema` | `z.ZodType<ViewState>` | Strict `view` section: `camera`, `lights` (fixed `ambient` + `directional`, optional `additional` array), `environment` |
+| `ViewStateSchema` | `z.ZodType<ViewState>` | Strict `view` section: `camera`, `lights` (fixed `ambient` + `directional`, optional `additional` array), `environment` (`background`, `gridVisible`, optional `iblIntensity`, `hdr`, `skybox`, `contactShadow`) |
 | `SceneObjectSchema` | `z.ZodType<SceneObjectDTO>` | Strict object: `id`, `type` (`"mesh" \| "group" \| "primitive" \| "custom"`), `name`, optional `assetId` / `parentId` / `geometry` / `material` / `metadata` / `factory` / `params`, required `position` / `rotation` / `scale` tuples. Cross-field refines: `primitive` requires `geometry`, forbids `assetId`; `geometry` is invalid on non-primitives; `custom` requires `factory`, forbids `assetId` / `geometry`; `factory` / `params` are invalid on the built-in types |
 | `PrimitiveGeometrySchema` | `z.discriminatedUnion` | `kind`: `box` \| `sphere` \| `cylinder` \| `cone` \| `torus` \| `plane` \| `capsule` \| `icosahedron`. Every size/segment parameter is optional; the three factory applies its documented default |
-| `MaterialSchema` | `z.ZodType<MaterialDTO>` | Strict: optional `color`, `roughness`, `metalness`, `emissive`, `emissiveIntensity`, `opacity`, `flatShading`, `wireframe`. `opacity < 1` implies `transparent` |
+| `MaterialSchema` | `z.ZodType<MaterialDTO>` | Strict: optional `color`, `roughness`, `metalness`, `emissive`, `emissiveIntensity`, `opacity`, `flatShading`, `wireframe`, plus v4 texture maps (`map`, `roughnessMap`, `normalMap` as asset ids, `normalScale`, `textureRepeat`). `opacity < 1` implies `transparent` |
 | `AdditionalLightSchema` | `z.discriminatedUnion` | `kind`: `directional` \| `point` \| `spot` \| `hemisphere`; used by `view.lights.additional` |
 | `SceneDocument`, `SceneObjectDTO`, `SceneObjectType`, `ViewState`, `PrimitiveGeometry`, `MaterialDTO`, `AdditionalLightDTO` | type | Inferred from the schemas above. `CustomObjectDTO` (runtime-contract) narrows `SceneObjectDTO` to `type: "custom"` with a required `factory` |
 | `Vec3` / `EulerXYZ` | type | `readonly [number, number, number]`; rotation is Euler XYZ in **radians** |
@@ -99,7 +100,7 @@ Also exported: `handleEditorKeyCommand(target, event)` — the raw key-mapping f
 
 ### Building a document
 
-Writing the six-field envelope by hand (and re-deriving camera/lights/environment every time) is the most repeated host boilerplate; these four helpers remove it. Everything is plain data — no ids are generated, nothing is registered.
+Writing the five-field envelope by hand (and re-deriving camera/lights/environment every time) is the most repeated host boilerplate; these four helpers remove it. Everything is plain data — no ids are generated, nothing is registered.
 
 | Function | Signature | Description |
 |---|---|---|
@@ -300,6 +301,7 @@ type Transform = {
 | `selection-change` | `{ ids: string[] }` |
 | `history-change` | `{ canUndo, canRedo, dirty, lastCommand? }` |
 | `transform-commit` | `{ id, from: Transform, to: Transform }` — one completed gizmo drag |
+| `batch-transform-commit` | `{ transforms: readonly { id, from: Transform, to: Transform }[] }` — one completed multi-select gizmo drag |
 | `error` | `{ code: string, message: string, cause? }` |
 | `view-change` | `{ view: ViewState }` — a **user** interaction ended; never emitted while `applyViewState` runs |
 | `view-changing` | `{ view: ViewState }` — in-flight camera sample; only after `setLiveViewEvents(true)`, never during `applyViewState`, and only when the camera actually moved |
@@ -325,9 +327,9 @@ type Transform = {
 | Export | Description |
 |---|---|
 | `CommandHistory` | Undo/redo stack; `execute`, `undo`, `redo`, `markClean`, `clear`; emits `history-change` via callback |
-| `Command` | type: `{ label: string; execute(): void; undo(): void }` |
+| `Command` | type: `{ label: string; execute(): void; undo(): void; mergeWith?(next: Command): boolean }` |
 | `HistoryState` | type: `{ canUndo, canRedo, dirty, lastCommand? }` |
-| `TransformCommand` | One transform edit as a command (`id`, `from`, `to`, apply fn) |
+| `TransformCommand` | One transform edit as a command (`id`, `from`, `to`, apply fn); consecutive transforms on the same object within a 500 ms sliding window merge into one undo step |
 
 ### EditorController
 
@@ -360,6 +362,7 @@ Glue between an element and a runtime: owns history, selection, document snapsho
 | `AssetError` / `AssetErrorCode` | Codes: `asset-not-found`, `asset-resolve-failed`, `asset-load-failed`, `asset-unsupported-format`, `asset-disposed` |
 | `createGltfAssetLoader(options)` | `{ resolveUrl, gltfLoader, dracoLoader?, ktx2Loader? }` → `AssetLoader` |
 | `createResolverAssetLoader(options)` | `{ resolver, gltfLoader, dracoLoader?, ktx2Loader? }` → `AssetLoader`; resolve failure → `asset-resolve-failed` |
+| `createUniversalAssetLoader(options)` | Lazy multi-format `AssetLoader` supporting `.glb` / `.gltf` / `.obj` / `.stl` (`UNIVERSAL_SUPPORTED_FORMATS`), plus `inspectModel()` for model metadata |
 | `AssetResolver` | type: `{ resolve(assetId): Promise<string \| URL> }` — host owns URLs |
 | `MinimalGltfLoader` | Structural type: `loadAsync(url)`, optional `setDRACOLoader` / `setKTX2Loader` |
 | `createLazyDecoders({ path, getRenderer? })` | Draco + KTX2 + Meshopt from one base URL. `ready()` imports/configures once (idempotent, never rejects — a module that fails drops that decoder only); `current()` is what the loader reads; `dispose()` kills the decoder workers. This is what `decoder-path` builds |
@@ -514,8 +517,9 @@ The base URL holds three's own payload layout — copying `node_modules/three/ex
 | `toDataURL(type?, quality?)` / `toBlob(type?, quality?)` | method | Render, then capture the canvas (`image/png` by default). Throws a `lifecycle` error when the runtime cannot capture |
 | `onFrame(callback)` | method | Per-frame hook for host animation; returns the unsubscribe function. Runs after the mixers and before the draw, so a clip and host motion share one frame. On-demand rendering is unchanged: the loop runs only while a clip plays or a subscriber exists, and the last unsubscribe parks it. Throws `lifecycle` when the runtime has no `onFrame` |
 | `registerObjectFactory(name, factory)` | method | Host factory for `custom` nodes: `(dto) => Object3D \| { object, dispose? }`. Register before the load that names it; returns the unregister function. Throws `lifecycle` when the runtime cannot host foreign objects |
-| `exportScene({ binary? })` | method | Export the document objects as GLB (`binary: true`, the default) or `.gltf` JSON. Throws a `lifecycle` error when unsupported |
-| `exportDocument({ format? })` | method | Export the **document** as a `Blob` — `glb` (default), `gltf` or `obj`. Unlike `exportScene()` it re-applies the stored transforms onto clones, so preview-only state (explode offsets, display-mode materials, a gizmo mid-drag) never reaches the file. Clips stay with the asset. Throws `lifecycle` when the runtime has no `exportDocument` |
+| `exporting` | getter | `true` while `exportDocument()` or `exportScene()` is in flight (mirrored to `data-exporting="true"`). Mutually exclusive edits, view/camera/display/lighting mutations and keyboard navigation are blocked while exporting |
+| `exportScene({ binary? })` | method | Export the document objects as GLB (`binary: true`, the default) or `.gltf` JSON. Throws a `lifecycle` error when unsupported or while another export is in progress |
+| `exportDocument({ format? })` | method | Export the **document** as a `Blob` — `glb` (default), `gltf` or `obj`. Unlike `exportScene()` it re-applies the stored transforms onto clones, so preview-only state (explode offsets, display-mode materials, a gizmo mid-drag) never reaches the file. Clips stay with the asset. Throws `lifecycle` when the runtime has no `exportDocument` or while another export is in progress |
 | `loadFiles(files)` | method | Load a dropped/picked file set (`.glb`, `.gltf` + `.bin`/textures, `.obj`, `.stl`). Picks the primary file (`createFileBundleUrl`), mints the Blob URLs, synthesizes the one-mesh document (`createDocumentFromAsset`), then runs the `src` path: decoders, framing, held `load` event, error overlay. The bundle is revoked on the next `loadFiles()` / on disconnect. Requires the runtime to honour `RuntimeFactoryOptions.assetResolver` (the default factory does) |
 | `dismissPoster()` | method | Hide `slot="poster"` now and dispatch `poster-dismissed`; idempotent |
 | `refreshSlots()` | method | Re-scan `slot="…"` children. A `MutationObserver` (subtree) already covers `slot` / `data-position` / `data-normal` / `data-visibility-attribute` changes, so this is only an explicit flush |
@@ -528,6 +532,9 @@ The base URL holds three's own payload layout — copying `node_modules/three/ex
 | `select(ids)` | method | Set the selection to exactly `ids` (multi-select) |
 | `addToSelection(ids)` / `removeFromSelection(ids)` / `toggleSelection(id)` | method | Compose the current selection (parity with the facade's `add` / `remove` / `toggle`) |
 | `applyTransform(id, from, to)` | method | One undoable command |
+| `applyBatchTransform(transforms)` | method | One atomic undoable command across multiple objects |
+| `transform-space` / `transformSpace` / `setTransformSpace(space)` | attribute / property / method | Gizmo coordinate space: `"world"` (default) \| `"local"`. Reflected to the `transform-space` attribute; invalid values fall back to `"world"` |
+| `transformSnap` / `setTransformSnap(snap)` | property / method | Gizmo snap increments (`{ translation?, rotation?, scale? }`, rotation in radians; `null` disables snapping on all axes). Pre-connect writes are remembered and pushed on init |
 | `addObject(dto)` | method | Async; resolves after the object is mounted and recorded |
 | `removeObject(id)` / `reparent(id, parentId)` / `setMaterial(id, material)` | method | Undoable object-graph edits (see the facade table above) |
 | `cloneObject(id, options?)` | method | Async; resolves with the copy's root id (see the facade table above) |
@@ -815,7 +822,7 @@ Meshes above `bvhThreshold` triangles are raycast through a `MeshBVH` (`three-me
 
 | Export | Description |
 |---|---|
-| `createSelectionHighlightPlugin(options?)` | Tints selected meshes via emissive highlight; demonstrates `install(context)` + disposer cleanup. Options: `color` (default warm amber), `intensity` |
+| `createSelectionHighlightPlugin(options?)` | Wraps selected objects in a `THREE.BoxHelper` outline (auto-updates on `transform-commit` and `batch-transform-commit`, without mutating shared materials); demonstrates `install(context)` + disposer cleanup. Options: `color` (default `0x3fb56f`) |
 
 ---
 

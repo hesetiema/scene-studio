@@ -18,7 +18,7 @@ Everything else lives in the human docs, don't duplicate it:
 |---|---|---|
 | [README.md](README.md) | EN | What the product is, the two usage shapes, the gate table |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 中文 | Layers, 24 design decisions with trade-offs, measured benchmarks, known limits |
-| [TODOS.md](TODOS.md) | 中文 | What's done, what's left, **explicit non-goals (§5)** |
+| [TODOS.md](TODOS.md) | 中文 | What's done, what's left, **explicit non-goals (§4)** |
 | [packages/scene-editor/API.md](packages/scene-editor/API.md) | EN | Every public symbol |
 | [apps/playground/README.md](apps/playground/README.md) | EN | Reference host, module map, local data prep |
 
@@ -49,6 +49,7 @@ Node 24+, pnpm 11+. Run from the repo root.
 | Typecheck all | `pnpm typecheck` |
 | Unit tests (vitest) | `pnpm test` |
 | Single suite | `pnpm --filter @scenio/scene-editor test test/core/document-schema.test.ts` |
+| Import boundaries | `pnpm test:boundaries` |
 | Build all | `pnpm build` |
 | E2E | `pnpm test:e2e` |
 | Visual regression | `pnpm test:e2e:visual` |
@@ -70,10 +71,9 @@ don't hand-delete `node_modules` to get past it.
 Breaking one of these is a regression, not a refactor. Where a check exists, it's named.
 
 1. **Layer direction is one-way.** `core` ← `runtime` ← {`element`, `three`}. Measured today:
-   **83 files, 278 static internal edges, 0 cycles** — keep the cycle count at 0. The one remaining
-   backwards edge is a *type-only* `import type { Transform }` from
-   `core/commands/transform-command.ts` → `runtime/runtime-contract.ts`; `Transform` is a
-   document-level concept and ideally belongs in `core`.
+   **85 files, 290 static internal edges, 0 cycles, 0 violations** — keep the cycle count at 0.
+   `Transform` now lives in `core/document/schema.ts` (re-exported by `runtime/runtime-contract.ts`),
+   so there are no remaining `core → runtime` edges.
 2. **`core/` and `runtime/` must not import `three`.** The unit suite runs in vitest
    `environment: "node"` with `FakeRuntime`, no GPU and no DOM — a `three` import in `core` breaks
    the whole suite. That failure *is* the alarm, so don't "fix" it by adding a DOM environment.
@@ -82,7 +82,7 @@ Breaking one of these is a regression, not a refactor. Where a check exists, it'
    **peer** dependency, externalized in `vite.config.ts` — never bundle it, never add it to
    `core`/`runtime`. `element/` sits right at the edge: it must reach three only through a lazy
    `import()` (see `lazyGltfLoader()`), never a static `import … from`, so the element entry does not
-   pull three at module scope. 18 such lazy addon edges exist today and are sanctioned.
+   pull three at module scope. 20 such lazy addon edges exist today and are sanctioned.
    > BIM loading used to live here as `src/bim/` (4 files importing three) and pulled the whole SDK
    > into an FBX/Revit dependency for one consumer. It now lives in `apps/playground/src/vent/bim/`.
    > Rule 3 above is enforced by `scripts/check-boundaries.mjs` (B1).
@@ -91,9 +91,9 @@ Breaking one of these is a regression, not a refactor. Where a check exists, it'
    custom runtime and every test at once.
 5. **Display state never enters the document.** Tone mapping, exposure, shadows, `display-mode`,
    `explode`, camera-orbit are preview state; only `view` (camera / lights / environment) persists.
-   `view` last changed at **schema v3**; the document schema is now v6 — adding a field means schema
-   bump + migration in `core/document/migrations.ts` + fixture rewrite. Don't do it to ship a viewer
-   feature.
+   The document schema is now **v6** (v3–v6 only added optional fields or node types) — adding a
+   field means schema bump + migration in `core/document/migrations.ts` + fixture rewrite. Don't do
+   it to ship a viewer feature.
 6. **The SDK performs no host I/O.** Save is `save-request` → host `PUT` → `markSaved(revision)`.
    A revision mismatch surfaces a structured conflict; the SDK never auto-merges.
 7. **`src` is read once, at connect.** Changing it later is a deliberate no-op (one `console.warn`).
@@ -101,7 +101,7 @@ Breaking one of these is a regression, not a refactor. Where a check exists, it'
 8. **The package ships no CSS and no stylesheet export.** The element is an unstyled custom
    element; sizing is the host's job. Don't reintroduce `:host` rules — the element uses light DOM.
 9. **One package, three entries** (`.`, `./element`, `./three`). No package split, no plugin
-   panel slots, no CRDT — all three are explicit non-goals in TODOS.md §5. The public surface is
+   panel slots, no CRDT — all three are explicit non-goals in TODOS.md §4. The public surface is
    closed on purpose: domain loading that serves one product goes in `apps/`, not behind a new
    subpath.
 10. **Rendering is on demand, so every pixel-changing setter asks for a frame.** `ThreeRuntime`
@@ -156,9 +156,8 @@ stale `dist`.
 - **E2E:** Playwright. **Use `127.0.0.1`, never `localhost`** — the dev server binds IPv4 only.
 - **Visual baselines:** canvas-only, SwiftShader, 1% tolerance. Refresh with
   `pnpm test:e2e:visual --update-snapshots` and commit the PNGs.
-- **`@scenio` is the live scope** (`0.8.0` is the repo version, `0.7.1` is the current npm `latest`;
-  `npm view @scenio/scene-editor dist-tags`
-  says what is actually live). **Never run `npm publish` on your own
+- **`@scenio` is the live scope** (`0.9.0` is the repo version;
+  `npm view @scenio/scene-editor dist-tags` says what is actually live). **Never run `npm publish` on your own
   initiative** — it is irreversible and outward-facing; ask the human, who holds the credentials.
   Releases themselves are automated: push a tag equal to the package version and `publish.yml` publishes
   it, authenticated by **npm trusted publishing (OIDC)**. There is no npm token in this repo and no OTP
@@ -191,7 +190,7 @@ stale `dist`.
 
 ## Known weak points (known, accepted — don't "improve" them unasked)
 
-- `element/scene-editor-element.ts` is **2 095 lines**, one class, ~97 public + ~42 private members.
+- `element/scene-editor-element.ts` is **2 252 lines**, one class, ~97 public + ~42 private members.
   It is one aggregation on purpose: load orchestration, decoder assembly, mode projection, the DOM
   contract itself. It is still the least unit-testable file in the repo.
   Connect-time assembly is split into seven named stages — `#mountCanvas` → `#createRuntime`
@@ -212,7 +211,7 @@ stale `dist`.
     Both `slot-chrome` and `viewer-attributes` import it; it imports nothing from `element/`.
   Do **not** extract the load pipeline (139 lines but 17 cross-cluster fields) or the façade
   forwards — no clean seam exists for either.
-- `three/three-runtime.ts` is **1 498 lines**: the `RuntimeContract` implementation plus a flat
+- `three/three-runtime.ts` is **1 747 lines**: the `RuntimeContract` implementation plus a flat
   forwarding surface, in nine marked sections (Engine seams, RuntimeContract, Viewer-side extras,
   Selection, Variants, Embedded cameras, Morph, Animation, Internals). The forwards are deliberately
   flat — don't split them for a line count.
@@ -239,7 +238,7 @@ stale `dist`.
   reports B1/B2/B3 violations in under a second. Run it before pushing any cross-layer import change:
   a `three` import added to `core/` passes `pnpm typecheck` and would otherwise only surface as a
   confusing test-environment error. Note it walks the whole graph for cycles, so a **type-only** cycle
-  fails here even though `tsc` stays green. Current baseline: 83 files, 278 edges, 0 cycles.
+  fails here even though `tsc` stays green. Current baseline: 85 files, 290 edges, 0 cycles.
 
 ## When in doubt
 

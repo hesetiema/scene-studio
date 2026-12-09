@@ -6,6 +6,8 @@ import type {
   ObjectFactory,
   RuntimeContract,
   Transform,
+  TransformSnap,
+  TransformSpace,
 } from "../runtime/runtime-contract";
 import type {
   MaterialDTO,
@@ -277,6 +279,10 @@ const VIEW_ATTRIBUTES: ReadonlySet<string> = new Set([
 /** `<scene-editor mode="viewer">` vs `mode="editor"` (see `SceneEditorElement.mode`). */
 export type SceneEditorMode = "viewer" | "editor";
 
+function transformSpaceFrom(value: string | null): TransformSpace {
+  return value?.trim().toLowerCase() === "local" ? "local" : "world";
+}
+
 /**
  * Thin DOM shell (0.2): owns the canvas, viewport wiring (click-select, resize,
  * keyboard focus domain) and CustomEvent bridging. All editing logic lives in
@@ -369,6 +375,7 @@ export class SceneEditorElement extends HTMLElement {
       "decoder-path",
       "decoder-cdn",
       "instancing",
+      "transform-space",
       ...VIEW_ATTRIBUTES,
       ...CAMERA_ATTRIBUTES,
       ...INTERACTION_ATTRIBUTES,
@@ -609,6 +616,8 @@ export class SceneEditorElement extends HTMLElement {
   #contentLoaded = false;
   /** True while `exportDocument()` or `exportScene()` is in flight. */
   #exporting = false;
+  /** Remembered gizmo snap increments so pre-connect writes survive until init. */
+  #transformSnap: TransformSnap = {};
 
   /* ------------------------------------------------------ playback state ---- */
   /** Set by `pause()`: an explicit transport stop outranks `autoplay` for later loads. */
@@ -665,6 +674,10 @@ export class SceneEditorElement extends HTMLElement {
     if (this.#exporting) return;
     if (name === "mode") {
       this.#applyMode();
+      return;
+    }
+    if (name === "transform-space") {
+      this.#editor?.runtime.setTransformSpace?.(transformSpaceFrom(value));
       return;
     }
     if (name === "live-view-events") {
@@ -1028,6 +1041,44 @@ export class SceneEditorElement extends HTMLElement {
   ): void {
     this.#assertNotExporting("transform objects");
     this.#requireEditor().applyBatchTransform(transforms);
+  }
+
+  /** Gizmo coordinate space (`"world"` default, or `"local"`). Mirrors `transform-space`. */
+  get transformSpace(): TransformSpace {
+    return transformSpaceFrom(this.getAttribute("transform-space"));
+  }
+
+  set transformSpace(space: TransformSpace) {
+    this.setTransformSpace(space);
+  }
+
+  /** Switch gizmo coordinate space (`"world"` or `"local"`). */
+  setTransformSpace(space: TransformSpace): void {
+    if (this.#exporting) return;
+    const normalized = transformSpaceFrom(space);
+    if (this.getAttribute("transform-space") !== normalized) {
+      this.setAttribute("transform-space", normalized);
+    } else {
+      this.#editor?.runtime.setTransformSpace?.(normalized);
+    }
+  }
+
+  /** Current gizmo snap increments (`null`/omitted disables that axis). */
+  get transformSnap(): TransformSnap {
+    return { ...(this.#editor?.runtime.transformSnap ?? this.#transformSnap) };
+  }
+
+  set transformSnap(snap: TransformSnap | null) {
+    this.setTransformSnap(snap);
+  }
+
+  /** Set gizmo snap increments (`null` disables snapping on all three axes). */
+  setTransformSnap(snap: TransformSnap | null): void {
+    if (this.#exporting) return;
+    const normalized: TransformSnap =
+      snap === null ? { translation: null, rotation: null, scale: null } : { ...snap };
+    this.#transformSnap = { ...this.#transformSnap, ...normalized };
+    this.#editor?.runtime.setTransformSnap?.(normalized);
   }
 
   async addObject(dto: SceneObjectDTO): Promise<void> {
@@ -1822,6 +1873,12 @@ export class SceneEditorElement extends HTMLElement {
     // The default factory already got this; repeating it covers a custom
     // factory that dropped the option (and is a no-op when it did not).
     runtime.setInstancing?.(this.instancing);
+    if (this.hasAttribute("transform-space")) {
+      runtime.setTransformSpace?.(this.transformSpace);
+    }
+    if (Object.keys(this.#transformSnap).length > 0) {
+      runtime.setTransformSnap?.({ ...this.#transformSnap });
+    }
     // Everything the attributes declare, in the connect-time order; the
     // environment preset is re-pushed inside (factory option or not).
     this.#attrs.applyInitial();

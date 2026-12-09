@@ -1,6 +1,6 @@
 # scene-studio
 
-可嵌入网页的 3D 场景编辑器与模型查看器。以 [`@scenio/scene-editor`](https://www.npmjs.com/package/@scenio/scene-editor) 发布。仓库当前版本为 `0.8.0`（线上版本以 `npm view @scenio/scene-editor dist-tags` 为准）。
+可嵌入网页的 3D 场景编辑器与模型查看器。以 [`@scenio/scene-editor`](https://www.npmjs.com/package/@scenio/scene-editor) 发布。仓库当前版本为 `0.9.0`（线上版本以 `npm view @scenio/scene-editor dist-tags` 为准）。
 
 **[在线试用 →](https://hesetiema.github.io/scene-studio/)** · [示例页](https://hesetiema.github.io/scene-studio/examples.html) · [![Pages](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml/badge.svg)](https://github.com/hesetiema/scene-studio/actions/workflows/pages.yml) —— 加载了示例模型的工作台，一个[程序化示例页](https://hesetiema.github.io/scene-studio/examples.html)（八种图元、克隆子树、由 `onFrame` 驱动的自定义节点；零数据依赖，全新 clone 即可跑），以及跑在脱敏快照上的[通风感知 demo](https://hesetiema.github.io/scene-studio/vent-demo.html)。其余入口都是本地测试宿主。
 
@@ -74,7 +74,7 @@
 </script>
 ```
 
-编辑侧由文档驱动（schema v3 的 JSON），持久化完全归宿主：revision 冲突时由服务端拒绝，宿主展示结构化冲突让用户决定，SDK 不自动合并。完整的宿主契约（撤销/重做按钮、事件表、文档模型、资产、上传/导出、插件、错误码）见
+编辑侧由文档驱动（schema v6 的 JSON，v1–v5 自动迁移），持久化完全归宿主：revision 冲突时由服务端拒绝，宿主展示结构化冲突让用户决定，SDK 不自动合并。完整的宿主契约（撤销/重做按钮、事件表、文档模型、资产、上传/导出、插件、错误码）见
 [`packages/scene-editor/README.zh-CN.md`](packages/scene-editor/README.zh-CN.md)，符号级说明见 [`API.md`](packages/scene-editor/API.md)。
 
 ## 目录结构
@@ -85,7 +85,7 @@
 - `docs/` — 技术架构、亮点、实测基准
 - `scripts/` — 发布元数据校验与 npm pack 冒烟测试
 
-`three` 是 peer dependency，且只允许出现在 `packages/scene-editor/src/three/` 下；core 与 element 不感知渲染器。
+`three` 是 peer dependency，且只允许在 `packages/scene-editor/src/three/` 与 `packages/scene-editor/src/assets/` 下静态导入；core 与 runtime 层不感知渲染器。
 
 ## 开发
 
@@ -105,7 +105,9 @@
 
 ## 状态与路线图
 
-`0.8.0` alpha 在仓库内，npm 当前 `latest` 仍是 `0.7.1`。`1.0.0` 之前 API 仍可能调整，之后遵循 semver。
+仓库内为 `0.9.0` alpha，npm 线上 `latest` 以 `npm view @scenio/scene-editor dist-tags` 为准。`1.0.0` 之前 API 仍可能调整，之后遵循 semver。
+
+- **`0.9.0`** — 多对象批量变换 `applyBatchTransform()`（`BatchTransformCommand` + 滑动合并窗口）、gizmo 局部/世界坐标切换（`transform-space` / `setTransformSpace`）、步进吸附（`setTransformSnap`）与多选质心轴心；静态无变体 glTF 资产实例合批；导出期全链路锁定（`el.exporting` / `data-exporting`，冻结控制器、动画与编辑操作）；`BoxHelper` 选中高亮；CI E2E 补齐 `examples` / `viewer-mode` / `decoders`；以及一批 P0 可靠性修复与 P1 性能优化。
 
 - **`0.8.0`** — 三个扩展接缝 + 两个编辑缺口。`onFrame(cb)` 在 mixer 之后、绘制之前执行，复用播放的那个 rAF（没有订阅者就不跑）——「没有动画 clip 也要逐帧改状态」的答案。`rendererFactory` 可以返回 Promise（WebGPU），因此新增异步构造 `ThreeRuntime.create()`；被跳过的 IBL / 接触阴影 / WebGL2 回退改由 `capability-degraded` 事件上报，不再静默。schema v6 新增 `type: "custom"` 节点，内容由宿主用 `registerObjectFactory()` 注册的工厂创建。`cloneObject()` 把整棵子树复制成一步撤销。`examples.html` 用零外部资源演示以上全部。
 - **`0.7.1`** — 发版改为推 tag 后由 npm 信任发布（OIDC）自动完成：无 token、无人工 OTP，自动生成 provenance 证明。SDK 侧修复材质变体切换后的重绘、`dirty` 改为与上一次干净视图比较；BIM 加载从 SDK 外迁到 playground；另有 rig / element 内部重构。公开入口仍是三个，未变。

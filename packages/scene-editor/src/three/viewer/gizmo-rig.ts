@@ -1,4 +1,5 @@
 import type * as THREE from "three";
+import type { TransformSnap, TransformSpace } from "../../runtime/runtime-contract";
 import {
   createTransformControlsBinding,
   type TransformControlsBinding,
@@ -6,18 +7,10 @@ import {
   type TransformSnapshot,
 } from "../transform-controls-binding";
 
+export type { TransformSnap, TransformSpace } from "../../runtime/runtime-contract";
+
 /** Gizmo mode exposed by the three runtime (translate is the default tool). */
 export type TransformMode = "translate" | "rotate" | "scale";
-
-/** Coordinate space used by TransformControls (`"world"` is the default). */
-export type TransformSpace = "world" | "local";
-
-/** Grid snap increments for TransformControls (`null` disables snapping for that axis). */
-export interface TransformSnap {
-  translation?: number | null;
-  rotation?: number | null;
-  scale?: number | null;
-}
 
 /** Minimal TransformControls surface, including the 0.18x helper split. */
 export type GizmoControls = TransformControlsLike & {
@@ -49,6 +42,7 @@ export interface GizmoRig {
   readonly controls: GizmoControls | null;
   readonly mode: TransformMode;
   readonly space: TransformSpace;
+  readonly snap: Readonly<TransformSnap>;
   mount(controls: GizmoControls | null | undefined): void;
   /** Lazily import three's TransformControls. Never rejects. */
   mountDefault(): Promise<void>;
@@ -113,6 +107,9 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
     },
     get space(): TransformSpace {
       return space;
+    },
+    get snap(): Readonly<TransformSnap> {
+      return { ...snap };
     },
     mount(next: GizmoControls | null | undefined): void {
       if (!next) {

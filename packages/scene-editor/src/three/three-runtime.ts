@@ -1151,6 +1151,11 @@ export class ThreeRuntime implements RuntimeContract {
     this.#render();
   }
 
+  /** Current gizmo snap increments (`null`/omitted = disabled). */
+  get transformSnap(): TransformSnap {
+    return this.#gizmo.snap;
+  }
+
   /** Set gizmo snap increments (`null` disables snapping for that axis). */
   setTransformSnap(snap: TransformSnap): void {
     this.#gizmo.setSnap(snap);

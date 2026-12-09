@@ -112,6 +112,8 @@ export type {
   RuntimeEventBus,
   RuntimeEventMap,
   Transform,
+  TransformSnap,
+  TransformSpace,
 } from "./runtime/runtime-contract";
 export {
   LIGHTING_PRESETS,

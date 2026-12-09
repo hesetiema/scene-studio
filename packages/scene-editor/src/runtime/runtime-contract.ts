@@ -8,6 +8,16 @@ import type {
 
 export type { Transform } from "../core/document/schema";
 
+/** Coordinate space used by the transform gizmo (`"world"` is the default). */
+export type TransformSpace = "world" | "local";
+
+/** Grid snap increments for the transform gizmo (`null` disables snapping for that axis). */
+export interface TransformSnap {
+  translation?: number | null;
+  rotation?: number | null;
+  scale?: number | null;
+}
+
 /**
  * Display transfer function. Presentation-only (never persisted in the scene
  * document): `none` keeps the raw linear output, `aces` is the filmic default
@@ -290,6 +300,14 @@ export interface RuntimeContract {
    * without authoring chrome ignore it.
    */
   setInteractive?(interactive: boolean): void;
+  /** Current gizmo coordinate space (`"world"` default). */
+  readonly transformSpace?: TransformSpace;
+  /** Switch gizmo coordinate space (`"world"` or `"local"`). */
+  setTransformSpace?(space: TransformSpace): void;
+  /** Current gizmo snap increments (`null`/omitted disables an axis). */
+  readonly transformSnap?: TransformSnap;
+  /** Set gizmo snap increments (`null` disables snapping for that axis). */
+  setTransformSnap?(snap: TransformSnap): void;
   /**
    * Merge repeated primitive meshes into shared `InstancedMesh`es (draw-call
    * batching). Live: `false` gives every object its own draw call back without

@@ -15,7 +15,7 @@
 |---|---|---|
 | [README.zh-CN.md](README.zh-CN.md) | 中文 | 产品是什么、两种使用形态、门禁表 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 中文 | 分层、24 条设计决策与其代价、实测基准、已知边界 |
-| [TODOS.md](TODOS.md) | 中文 | 已完成、待办、**明确非目标（§5）** |
+| [TODOS.md](TODOS.md) | 中文 | 已完成、待办、**明确非目标（§4）** |
 | [packages/scene-editor/API.md](packages/scene-editor/API.md) | 英文 | 全部公开符号 |
 | [apps/playground/README.md](apps/playground/README.md) | 英文 | 参考宿主、模块地图、本地数据准备 |
 
@@ -49,6 +49,7 @@ Node 24+、pnpm 11+。在仓库根目录执行。
 | 全量类型检查 | `pnpm typecheck` |
 | 单测（vitest） | `pnpm test` |
 | 单个测试文件 | `pnpm --filter @scenio/scene-editor test test/core/document-schema.test.ts` |
+| 导入边界检查 | `pnpm test:boundaries` |
 | 全量构建 | `pnpm build` |
 | E2E | `pnpm test:e2e` |
 | 视觉回归 | `pnpm test:e2e:visual` |
@@ -70,10 +71,9 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 
 破坏其中任何一条都是回归，不是重构。有对应检查的地方已标明。
 
-1. **依赖方向单向。** `core` ← `runtime` ← {`element`, `three`}。当前实测：**83 个文件、
-   278 条静态内部边、0 个循环** —— 循环数必须保持 0。唯一残留的反向边是
-   `core/commands/transform-command.ts` → `runtime/runtime-contract.ts` 的
-   `import type { Transform }`（纯类型）；`Transform` 本质是文档概念，理应归 `core`。
+1. **依赖方向单向。** `core` ← `runtime` ← {`element`, `three`}。当前实测：**85 个文件、
+   290 条静态内部边、0 个循环、0 违规** —— 循环数必须保持 0。`Transform` 已迁回
+   `core/document/schema.ts`（`runtime/runtime-contract.ts` 做 re-export），已无残留反向边。
 
 2. **`core/` 与 `runtime/` 不得 import `three`。** 单测跑在 vitest `environment: "node"` +
    `FakeRuntime` 下，没有 GPU 也没有 DOM —— `core` 里出现 `three` 会让整套测试起不来。
@@ -83,7 +83,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
    glTF 加载）。它是 **peer** 依赖，在 `vite.config.ts` 里
    external —— 永不打包进产物，永不加进 `core`/`runtime`。`element/` 正好卡在边界上：它只能
    通过懒加载 `import()` 触达 three（范例如 `lazyGltfLoader()`），绝不能用静态
-   `import … from`，否则 element 入口会在模块作用域就把 three 拖进来。当前存在 18 条这类
+   `import … from`，否则 element 入口会在模块作用域就把 three 拖进来。当前存在 20 条这类
    被许可的懒加载 addon 引用。
    > BIM 加载原本在 `src/bim/`（4 个文件静态 import three），为了一个消费者把整个 SDK 拖进
    > FBX/Revit 依赖。0.7.0 起它迁到 `apps/playground/src/vent/bim/`。第 3 条由
@@ -107,7 +107,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
    不要重新引入 `:host` 规则 —— 元素用的是 light DOM。
 
 9. **一个包、三个入口**（`.`、`./element`、`./three`）。不拆包、不做插件面板槽位、
-   不做 CRDT —— 三者都是 TODOS.md §5 里的明确非目标。公开面是刻意收窄的：只服务单一产品的
+   不做 CRDT —— 三者都是 TODOS.md §4 里的明确非目标。公开面是刻意收窄的：只服务单一产品的
    领域加载代码放进 `apps/`，不要为它开新子路径。
 
 10. **渲染是按需的，所以每个改变画面的 setter 都要请求一帧。** `ThreeRuntime` 只在
@@ -164,7 +164,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 - **E2E：** Playwright。**用 `127.0.0.1`，不要用 `localhost`** —— dev server 只绑 IPv4。
 - **视觉基线：** 仅 canvas、SwiftShader、1% 容差。用
   `pnpm test:e2e:visual --update-snapshots` 刷新并提交 PNG。
-- **`@scenio` 是已在用的 scope**（`0.8.0` 为仓库版本，npm `latest` 仍是 `0.7.1`；线上以 `npm view @scenio/scene-editor dist-tags`
+- **`@scenio` 是已在用的 scope**（`0.9.0` 为仓库版本；线上 `latest` 以 `npm view @scenio/scene-editor dist-tags`
   为准）。**绝不要自己执行 `npm publish`** —— 它不可
   撤销且对外可见，必须先问持有凭据的人。发版本身是自动的：推一个与包版本号相同的 tag，
   `publish.yml` 就会发布，认证走 **npm 信任发布（OIDC）**。仓库里没有任何 npm token，
@@ -195,7 +195,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 
 ## 已知弱点（已知且接受 —— 没人要求就别去「改进」）
 
-- `element/scene-editor-element.ts` 有 **2095 行**，单个 class，约 97 个公开成员 + 约 42 个私有成员。
+- `element/scene-editor-element.ts` 有 **2 252 行**，单个 class，约 97 个公开成员 + 约 42 个私有成员。
   它是刻意的聚合：加载编排、解码器装配、模式投影，以及 DOM 契约本身。
   它同时也是全仓最难单测的文件。**connect 装配已拆成七个命名阶段** —— `#mountCanvas` →
   `#createRuntime` → `#pushInitialState` → `#wireInput` → `#wireViewport` → `#forwardFacadeEvents`
@@ -214,7 +214,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
     `cameraFromOrbit`）与属性解析器（`parseVector3`、`parseOrbitToken`、`parseAngle`）。
     `slot-chrome` 与 `viewer-attributes` 都 import 它；它不从 `element/` 里 import 任何东西。
   **不要**外置加载流水线（139 行但触碰 17 个跨簇字段），也不要外置公开转发层 —— 两者都没有干净的接缝。
-- `three/three-runtime.ts` 有 **1 498 行**：`RuntimeContract` 实现 + 一层扁平转发，按 9 个分节
+- `three/three-runtime.ts` 有 **1 747 行**：`RuntimeContract` 实现 + 一层扁平转发，按 9 个分节
   组织（Engine seams / RuntimeContract / Viewer-side extras / Selection / Variants /
   Embedded cameras / Morph / Animation / Internals）。转发层刻意扁平 —— 不要为了行数去切。
 - **装配在 `three/assembly.ts`**（`createRigSet`）。创建顺序是有约束的，且只在这一处可审：
@@ -237,7 +237,7 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
   `pack-smoke` 这个 CI job。它遍历 `src/`、区分静态/懒加载/纯类型引用，一秒内报出 B1/B2/B3 违规。
   改动跨层 import 后先跑它：往 `core/` 里加一个 `three` import 能通过 `pnpm typecheck`，
   否则只表现为一个莫名其妙的测试环境报错。注意它按**全图**判环，所以**纯类型**的环在这里
-  会红，而 `tsc` 是绿的。当前基线：83 文件 / 278 条边 / 0 循环。
+  会红，而 `tsc` 是绿的。当前基线：85 文件 / 290 条边 / 0 循环。
 
 ---
 
