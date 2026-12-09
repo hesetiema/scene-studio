@@ -10,6 +10,7 @@ export interface OrbitControlsLike {
   target?: THREE.Vector3;
   addEventListener?: (type: string, handler: () => void) => void;
   /* Optional knobs — an injected stub may omit any of them. */
+  enabled?: boolean;
   enablePan?: boolean;
   enableZoom?: boolean;
   minDistance?: number;
@@ -85,6 +86,8 @@ export interface CameraRig {
    * lives on the rig rather than in the element's DOM code.
    */
   setTouchAction(value: string | null): void;
+  /** Temporarily pause/resume orbit controls, ease, and auto-rotate (e.g. during export). */
+  setEnabled(enabled: boolean): void;
   /** Keep the target in sync when no controls exist (headless / disabled, D22). */
   setTarget(target: readonly [number, number, number]): void;
   dispose(): void;
@@ -127,6 +130,7 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   let resumeAt = 0;
   let interacting = false;
   let disposed = false;
+  let controlsEnabled = true;
   /** Off-screen gate: loops stop but keep their configuration. */
   let active = true;
   /** Damping settle loop: separate from the turntable loop both may want. */
@@ -227,7 +231,7 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   };
 
   const startSettle = (): void => {
-    if (disposed || !active || interacting || settleFrame !== null) return;
+    if (disposed || !active || !controlsEnabled || interacting || settleFrame !== null) return;
     if (!orbit?.enableDamping) return;
     if (typeof requestAnimationFrame !== "function") return;
     movedThisFrame = false;
@@ -367,6 +371,7 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   };
 
   const startEase = (from: CameraView, to: CameraView, decayMs: number): void => {
+    if (!controlsEnabled) return;
     stopEase();
     // Two loops cannot own the camera: the turntable waits for the fade.
     stopAutoRotate();
@@ -411,7 +416,7 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   };
 
   const startAutoRotate = (): void => {
-    if (disposed || !active || frame !== null || !autoRotate?.enabled) return;
+    if (disposed || !active || !controlsEnabled || frame !== null || !autoRotate?.enabled) return;
     if (typeof requestAnimationFrame !== "function") return;
     lastTick = nowMs();
     frame = requestAnimationFrame(tick);
@@ -447,6 +452,7 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
         options.onInteractionEnd();
       });
       applyToOrbit();
+      if ("enabled" in next) next.enabled = controlsEnabled;
       // The addon just claimed `touch-action: none`; put ours back.
       applyTouchAction();
       options.onRender();
@@ -558,6 +564,18 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
     },
     cancelEase(): void {
       stopEase();
+    },
+    setEnabled(next: boolean): void {
+      if (controlsEnabled === next) return;
+      controlsEnabled = next;
+      if (orbit && "enabled" in orbit) orbit.enabled = next;
+      if (!next) {
+        stopEase();
+        stopSettle();
+        stopAutoRotate();
+      } else {
+        startAutoRotate();
+      }
     },
     setTarget(target: readonly [number, number, number]): void {
       const [x, y, z] = target;

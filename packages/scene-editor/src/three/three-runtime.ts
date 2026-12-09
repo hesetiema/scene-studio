@@ -968,11 +968,19 @@ export class ThreeRuntime implements RuntimeContract {
     }
     this.#exporting = true;
     this.#gizmo.setEnabled(false);
+    this.#cameraRig.setEnabled(false);
+    const wasPlaying = this.#animation.playing;
+    if (wasPlaying) this.#animation.pause();
     try {
       return await work();
     } finally {
       this.#exporting = false;
       this.#gizmo.setEnabled(true);
+      this.#cameraRig.setEnabled(true);
+      if (wasPlaying && !this.#disposed) {
+        this.#animation.resume();
+        this.#ensureAnimationLoop();
+      }
     }
   }
 
