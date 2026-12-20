@@ -1,9 +1,9 @@
 # TODOS
 
 仓库当前版本号为 `0.9.0`（待推 `0.9.0` tag 发布）；线上 `latest` 一律以 `npm view @scenio/scene-editor dist-tags` 为准。
-技术架构、设计取舍与实测基准见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+技术架构、设计取舍与实测基准见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；面向 `1.0.0` 与大场景演进的五层最小熵增顶层设计及改进审计见 [docs/TOP_LEVEL_ARCHITECTURE.md](docs/TOP_LEVEL_ARCHITECTURE.md)。
 
-> 当前基线（实测）：SDK 单测 **559 用例 / 57 文件** + playground `vent/graph` 单测 **55 用例 / 5 文件**（合计 **614 用例 / 62 文件**），e2e **17 用例 / 8 spec**，`test:boundaries` = **85 文件 / 290 边 / 0 循环 / 0 违规**（20 条许可懒引用），`test:release` 通过。
+> 当前基线（实测）：SDK 单测 **572 用例 / 60 文件** + playground 单测 **66 用例 / 7 文件**（合计 **638 用例 / 67 文件**），e2e **17 用例 / 8 spec**，`test:boundaries` = SDK **87 文件 / 295 边 / 0 循环 / 0 违规**（20 条许可懒引用）+ Playground **58 文件 / 123 边 / 0 循环 / 0 违规**，`test:release` 与 `test:pack` 全部通过。
 
 ---
 
@@ -24,6 +24,11 @@
   - 并发资产加载、`TransformCommand.mergeWith` 滑动合并窗口、`createSelectionHighlightPlugin` 改用 `BoxHelper`（替代直接改材质 `emissive`，并在变换提交后同步包围盒）、增量灯光 diff、环境贴图 magic-byte 嗅探、`neutral-environment` 独立懒加载 chunk、幂等 `flushDisposers()`、`O(N)` 层级成环检测、关闭阴影时释放 target、热路径临时对象提升、Playground 灯光跟随与动画面板改为事件驱动（去掉空闲 rAF / 轮询）。
   - Playground `object-panel` 复制功能切到 SDK 的 `cloneObject()`。
 - **Playground `vent/graph` 补齐单测**：`apps/playground/test/vent-graph/` 新增 5 个测试文件 / 55 个用例，覆盖四叉树、聚合链、样式合并、模型与碰撞。
+- **五层最小熵增架构升级（Phase 0–3 / A1–A10，见 [docs/TOP_LEVEL_ARCHITECTURE.md](docs/TOP_LEVEL_ARCHITECTURE.md)）**：
+  - **Phase 0（1.0 契约收口与边界扩展）**：`.` 入口补齐 `BatchTransformCommand` / `BatchTransformEntry` 导出对称性；`RuntimeContract` 按 6 个正交能力端口（`Scene` / `Camera` / `Interaction` / `Presentation` / `Animation` / `Export`）组合拆分；`AssetResolver.resolve()` 向后兼容扩展 `ResolvedAssetHandle`（`url` / `formatHint?` / 幂等 `release?()`）与 `AbortSignal`；`scripts/check-boundaries.mjs` 扩展至 `apps/playground`（规则 `P1`–`P4`）。
+  - **Phase 1（渲染与交互核心去熵）**：新增通用异步竞态原语 `LatestTaskGuard` 并接入 `EnvironmentRig`；`ThreeRuntime` 补齐 `webglcontextlost` / `webglcontextrestored` 自愈闭环；`<scene-editor>` 新增集中状态机 `SessionGate`（`sessionPhase`）与 `keyboard-shortcuts="auto|none"` 快捷键所有权开关；`FrameLoop` 升级为全 SDK 唯一 rAF 所有者与 `RenderDirty` 脏位合批调度器（移除 `camera-rig.ts` 内 3 处独立 rAF，`loadDocument()` 保持非离屏首帧同步绘制）。
+  - **Phase 2（宿主四象限状态与统一时间线）**：Playground `ViewerStore` 剥离 Q1 文档字段与重复撤销栈，仅保留 Q2/Q4；`BackgroundPanel` / `DisplayPanel` / `LightingPanel` 与 `ViewerController` 直接面向 `<scene-editor>` Q1 文档视图；`HistoryCoordinator` 切换至单一线性 `UnifiedHistoryTimeline`（`history-timeline.ts`），Studio 启用 `keyboard-shortcuts="none"` 并移除 capture 阶段抢键盘。
+  - **Phase 3（宿主侧 OPFS 大文件离线缓存引擎）**：在 `apps/playground/src/studio/storage/` 落地控制面（IndexedDB）与数据面（OPFS 不可变 CAS）分离的离线缓存引擎，支持 Dedicated Worker `SyncAccessHandle` 流式 2PC 写入、零拷贝 `getFile()` 与 Range 随机读、`navigator.locks` 跨页签读写并发与租约安全 LRU 淘汰、启动孤儿 GC、多文件包持久化，并通过 `createOpfsAssetResolver` 接入 SDK `ResolvedAssetHandle` 租约闭环。
 
 ---
 
@@ -56,8 +61,8 @@
 ### 推荐优先推进
 
 1. **推送 `0.9.0` tag 完成 OIDC 发布**：版本号与发布门禁已就绪，确认提交后由维护者 `git tag 0.9.0 && git push origin 0.9.0` 触发自动发包。
-2. **Vitest 单测提速**：SDK 57 个测试文件当前耗时 ~58s（其中 `environment` 占 79%，每个文件独立起 worker 约 5.8s）。可在保证 node/happy-dom 隔离的前提下按目录分组或优化 pool 配置，改善本地开发与 CI 反馈速度。
-3. **迈向 `1.0.0` API 冻结前评审**：核查公开导出面的一致性（例如 `BatchTransformCommand` 目前未从 `.` 导出而 `TransformCommand` 有导出；审视元素层与 facade 方法命名对称性），为 `1.0.0` semver 承诺收口。
+2. **Vitest 单测提速**：SDK 60 个测试文件当前耗时 ~75s（其中 `environment` 占 76%，每个文件独立起 worker 约 6.7s）。可在保证 node/happy-dom 隔离的前提下按目录分组或优化 pool 配置，改善本地开发与 CI 反馈速度。
+3. **迈向 `1.0.0` API 冻结前评审**：`BatchTransformCommand` 导出对称性、`RuntimeContract` 六大能力域与 `ResolvedAssetHandle` 契约已在 Phase 0 收口；剩余工作为冻结前最后一次审查元素层与 facade 方法命名对称性及 `1.0.0` semver 承诺。
 
 ### 已知延后 / 暂未排期
 

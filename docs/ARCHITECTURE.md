@@ -2,6 +2,7 @@
 
 本文是 scene-studio 的技术总览：架构分层、关键设计取舍、可验证的亮点，以及实测基准数据。
 面向接手人，读完应能回答三件事：**代码怎么分层、为什么这么分、当前性能水位在哪里。**
+面向 `1.0.0` 与大场景演进的五层最小熵增顶层设计、改进点审计与落地评估另见 [docs/TOP_LEVEL_ARCHITECTURE.md](TOP_LEVEL_ARCHITECTURE.md)。
 
 ---
 
@@ -46,8 +47,8 @@
 
 三入口：`.`（core）、`./element`、`./three`（SDK 不附带样式，元素布局由宿主负责）。约束是硬的：
 **`three` 的静态 import 只出现在 `src/three/`、`src/assets/` 下**；`element/` 只经
-动态 import 触碰 addon；core 与 runtime 不感知渲染器（`scripts/check-boundaries.mjs` 的 B1/B2）。
-BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住在 `apps/playground/src/vent/bim/`。
+动态 import 触碰 addon；core 与 runtime 不感知渲染器（`scripts/check-boundaries.mjs` 同时守护 SDK 的 B1–B3 与 Playground 的 P1–P4 规则）。
+BIM / FBX / Revit 加载与宿主 OPFS 大文件缓存均不属于 SDK：前者在 `apps/playground/src/vent/bim/`，后者在 `apps/playground/src/studio/storage/`（通过 `AssetResolver` + `ResolvedAssetHandle` 租约接缝对接）。
 
 | 层 | 目录 | 规模 |
 |---|---|---|
@@ -95,7 +96,7 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 1. **双形态单内核**：`<scene-editor src>` 与完整编辑器共用同一文档/历史/选择链路，没有 fork；**形态差异落到 `mode`**——同一份文档加 `mode="viewer"` 就丢掉 gizmo、点选和编辑快捷键，`ThreeRuntime` 连 TransformControls 都不加载（`interactive: false`），因此查看器页面不存在"被误选中的坐标轴"。
 2. **model-viewer 语义级对标**：`camera-orbit`/`field-of-view`/`auto-rotate`/`reveal`/`poster`/hotspot/`variant-name`/`camera-name`/`shadow-*` 等同名同义；取景复刻 `updateFraming()`，接触阴影复刻 `Shadow` 算法（地面正交相机朝上 + 高度写 alpha）。并排对照结论见 [TODOS.md](../TODOS.md) 第三节（对照页已移除）。
-3. **可测性作为一等功能**：SDK **559 个单测（57 个文件）**覆盖用户可见契约——元素属性与事件、文档模型与迁移、资产解析、headless facade、批量变换与导出保护；playground `vent/graph` 另有 **55 个单测（5 个文件）**。`FakeRuntime` 让编辑器逻辑不需要浏览器。
+3. **可测性作为一等功能**：SDK **572 个单测（60 个文件）**覆盖用户可见契约——元素属性与事件、会话门禁、文档模型与迁移、资产解析与租约、异步竞态守卫、headless facade、批量变换、统一帧合批与 WebGL 上下文恢复；playground 另有 **66 个单测（7 个文件）**，覆盖 `vent/graph`、`studio` 统一历史时间线与 OPFS 大文件缓存引擎。`FakeRuntime` 让编辑器逻辑不需要浏览器。
 4. **质量门禁分层**：单测（three 版本矩阵）→ critical e2e → 视觉回归（SwiftShader、仅 canvas、1% 容差）→ 性能门禁（含 unload-zero 硬断言）→ `npm pack` 消费者冒烟 → 发布元数据一致性。
 5. **卸载零泄漏是断言，不是愿望**：`perf.spec.ts` 要求 `flushDisposers()` 后对象表清空、几何计数回到基线。
 6. **失败是可见状态**：`error` 事件之外还有 `slot="error"`（无该 slot 时自绘消息），空白画布不再是一种"正常结果"。
@@ -169,7 +170,7 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 | 层 | 数量 | 耗时 |
 |---|---|---|
-| 单元测试（vitest） | SDK **559 通过 / 57 文件** + playground **55 通过 / 5 文件**（合计 **614 通过 / 62 文件**） | SDK ≈54 s / PG ≈1.2 s |
+| 单元测试（vitest） | SDK **572 通过 / 60 文件** + playground **66 通过 / 7 文件**（合计 **638 通过 / 67 文件**） | SDK ≈75 s / PG ≈3 s |
 | e2e（Playwright：critical / decoders / embed / examples / variants / viewer / visual / perf） | **17 用例 / 8 个 spec**（`critical-flows` 3 / `decoders` 2 / `embed` 1 / `examples` 3 / `perf` 1 / `variants` 1 / `viewer-mode` 1 / `visual` 5；visual / perf 为独立项目） | CI 三个 job |
 | 视觉基线 | 4 张 canvas-only 截图 | SwiftShader |
 | 性能门禁 | 本地 p95 ≤ 40 ms、首帧 ≤ 3 s（设计目标 2 s，见 5.2 末段）；CI（SwiftShader）≤ 500 ms / ≤ 15 s，unload-zero 精确断言 | — |
@@ -178,7 +179,7 @@ BIM / FBX / Revit 加载不属于 SDK：它只有一个消费者，0.7.0 起住�
 
 ```bash
 pnpm install && pnpm build
-pnpm test                 # 614 单测（SDK 559 + playground 55）
+pnpm test                 # 638 单测（SDK 572 + playground 66）
 pnpm test:perf            # 1k 对象：首帧、p95、draw calls、unload-zero
 pnpm test:e2e:visual      # 视觉回归（需 Playwright 浏览器）
 # 手工：pnpm --filter @scenio/playground dev → http://127.0.0.1:3000/perf.html?objects=5000
