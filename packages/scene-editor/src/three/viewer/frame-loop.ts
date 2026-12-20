@@ -7,9 +7,38 @@ import type { FrameCallback, FrameInfo } from "../../runtime/runtime-contract";
  */
 export const DEFAULT_MAX_DELTA = 0.1;
 
+/**
+ * Dirty-channel bitmask for on-demand frame coalescing (A3).
+ * Multiple property mutations in the same tick OR their bits together and
+ * flush in a single draw pass on the next animation frame.
+ */
+export const RenderDirty = {
+  None: 0,
+  Visual: 1 << 0,
+  Transform: 1 << 1,
+  Camera: 1 << 2,
+  Bounds: 1 << 3,
+  All: (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3),
+} as const;
+
+export type RenderDirtyMask = number;
+
+export interface InvalidateOptions {
+  /** Force an immediate synchronous draw instead of waiting for the next rAF. */
+  sync?: boolean;
+}
+
 export interface FrameLoop {
   /** Run `callback` once per frame. The returned function unsubscribes. */
   subscribe(callback: FrameCallback): () => void;
+  /**
+   * Mark the rendered frame dirty. Coalesces multiple invalidations within the
+   * same tick into one draw on the next animation frame; flushes synchronously
+   * when `options.sync` is true or `requestAnimationFrame` is unavailable.
+   */
+  invalidate(mask?: RenderDirtyMask, options?: InvalidateOptions): void;
+  /** Accumulated dirty bits awaiting the next draw. */
+  readonly dirtyMask: RenderDirtyMask;
   /** Drive frames (idempotent). No-op when `requestAnimationFrame` is absent. */
   start(): void;
   /** Park the loop; a pending frame is cancelled, not lost. */
@@ -20,13 +49,19 @@ export interface FrameLoop {
 
 export interface FrameLoopOptions {
   /**
-   * Engine work that must happen before the subscribers: advance the mixers,
-   * sync instance matrices. Subscribers therefore see the current pose, and
-   * `draw` runs last so their mutations land in the same frame.
+   * Engine work that must happen before the subscribers: step camera ease /
+   * turntable, advance the mixers, sync instance matrices. Subscribers
+   * therefore see the current pose, and `draw` runs last so their mutations
+   * land in the same frame.
    */
-  step?: (info: FrameInfo) => void;
+  step?: (info: FrameInfo, now: number) => void;
   /** The single draw of the frame. */
-  draw: (info: FrameInfo) => void;
+  draw: (info: FrameInfo, dirtyMask: RenderDirtyMask) => void;
+  /**
+   * Post-draw hook evaluated before `shouldRun()` — used by damped camera
+   * settling to inspect whether `OrbitControls.update()` moved during `draw`.
+   */
+  afterDraw?: () => void;
   /** Asked after every frame; `false` parks the loop instead of scheduling. */
   shouldRun: () => boolean;
   /** Injected in tests; defaults to the global `requestAnimationFrame`. */
@@ -37,21 +72,25 @@ export interface FrameLoopOptions {
 }
 
 /**
- * The only owner of `requestAnimationFrame` for the render loop.
+ * The sole owner of `requestAnimationFrame` for the entire SDK (A3).
  *
- * Rendering is on demand by design (a setter draws one frame and the loop stays
- * parked), so a real loop exists for exactly two reasons: a playing clip, and a
- * host `onFrame` subscriber. Keeping both on one loop is what makes "the last
- * unsubscribe parks the loop" testable as a property rather than per call site.
+ * Rendering is on demand by design:
+ * - One-shot visual/transform/camera setters call `invalidate(mask)` which
+ *   coalesces all same-tick changes into a single frame and parks immediately.
+ * - Continuous motion (playing clips, host `onFrame` subscribers, camera ease /
+ *   turntable / damping settle) keeps the loop alive via `shouldRun()` and
+ *   parks the instant the last ticker goes idle.
  *
- * Three-free and clock-injectable on purpose: the clamp and the ordering rules
- * (`step` → subscribers → `draw`) are unit-tested in node, where no DOM exists.
+ * Three-free and clock-injectable on purpose: the clamp, dirty coalescing, and
+ * ordering rules (`step` → subscribers → `draw` → `afterDraw`) are unit-tested
+ * in node, where no DOM exists.
  */
 export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
   const maxDelta = options.maxDelta ?? DEFAULT_MAX_DELTA;
   const subscribers = new Set<FrameCallback>();
   let handle: number | null = null;
   let disposed = false;
+  let dirtyMask: RenderDirtyMask = RenderDirty.None;
   /** Previous frame timestamp, ms; `-1` = no frame yet, so the first delta is 0. */
   let last = -1;
   let elapsed = 0;
@@ -73,6 +112,15 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
     if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
   };
 
+  const start = (): void => {
+    if (disposed || handle !== null) return;
+    const raf = requestFrame();
+    if (!raf) return;
+    // Restart clean: a pause must not hand the next frame the paused span.
+    last = -1;
+    handle = raf(frame);
+  };
+
   const frame = (now: number): void => {
     // Cleared first: `stop()` from inside a subscriber must not cancel a frame
     // that already ran (the handle would be stale).
@@ -84,8 +132,11 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
     info.delta = Math.min(seconds, maxDelta);
     info.elapsed += info.delta;
 
+    const initialDirty = dirtyMask;
+    dirtyMask = RenderDirty.None;
+
     try {
-      options.step?.(info);
+      options.step?.(info, now);
       // Snapshot: a subscriber may unsubscribe itself or a later one mid-frame.
       if (subscribers.size > 0) {
         for (const callback of [...subscribers]) {
@@ -93,11 +144,14 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
           callback(info);
         }
       }
-      options.draw(info);
+      const drawMask = initialDirty | dirtyMask;
+      dirtyMask = RenderDirty.None;
+      options.draw(info, drawMask);
+      options.afterDraw?.();
     } finally {
       // A throwing subscriber costs one frame, not the loop: the next frame is
       // still scheduled, so a broken host callback cannot freeze the canvas.
-      if (!disposed && options.shouldRun()) {
+      if (!disposed && (dirtyMask !== RenderDirty.None || options.shouldRun())) {
         const raf = requestFrame();
         if (raf) handle = raf(frame);
       }
@@ -111,14 +165,22 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
         subscribers.delete(callback);
       };
     },
-    start(): void {
-      if (disposed || handle !== null) return;
-      const raf = requestFrame();
-      if (!raf) return;
-      // Restart clean: a pause must not hand the next frame the paused span.
-      last = -1;
-      handle = raf(frame);
+    invalidate(mask: RenderDirtyMask = RenderDirty.Visual, opts?: InvalidateOptions): void {
+      if (disposed) return;
+      dirtyMask |= mask;
+      if (opts?.sync || !requestFrame()) {
+        const flushed = dirtyMask;
+        dirtyMask = RenderDirty.None;
+        options.draw(info, flushed);
+        options.afterDraw?.();
+        return;
+      }
+      start();
     },
+    get dirtyMask(): RenderDirtyMask {
+      return dirtyMask;
+    },
+    start,
     stop(): void {
       if (handle === null) return;
       cancelFrame(handle);
@@ -129,6 +191,7 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
     },
     dispose(): void {
       disposed = true;
+      dirtyMask = RenderDirty.None;
       subscribers.clear();
       if (handle !== null) {
         cancelFrame(handle);

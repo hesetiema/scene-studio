@@ -49,7 +49,13 @@ export { parseSceneDocument, type ParseSceneDocumentOptions } from "./core/docum
 export { validateHierarchy } from "./core/document/hierarchy";
 export { SceneEditorError, SceneErrorCode } from "./core/events/errors";
 export { createConflictError, type ConflictDocuments } from "./core/events/conflict";
-export { AssetCache, type AssetLoader, type LoadedAsset } from "./assets/asset-cache";
+export {
+  AssetCache,
+  type AssetLoadContext,
+  type AssetLoadProgress,
+  type AssetLoader,
+  type LoadedAsset,
+} from "./assets/asset-cache";
 export { AssetError, AssetErrorCode } from "./assets/asset-error";
 export {
   createGltfAssetLoader,
@@ -59,7 +65,11 @@ export {
 } from "./assets/gltf-asset-loader";
 export {
   createResolverAssetLoader,
+  isResolvedAssetHandle,
+  resolvedAssetUrl,
+  type AssetResolveContext,
   type AssetResolver,
+  type ResolvedAssetHandle,
   type ResolverAssetLoaderOptions,
 } from "./assets/resolver-asset-loader";
 export {
@@ -86,6 +96,10 @@ export type {
 } from "./plugins/plugin";
 export { CommandHistory, type Command, type HistoryState } from "./core/history/command-history";
 export { TransformCommand } from "./core/commands/transform-command";
+export {
+  BatchTransformCommand,
+  type BatchTransformEntry,
+} from "./core/commands/batch-transform-command";
 export { EditorController } from "./runtime/editor-controller";
 export {
   createSceneEditor,
@@ -98,19 +112,26 @@ export {
 export { handleEditorKeyCommand, type KeyboardLike } from "./runtime/keyboard";
 export { FakeRuntime } from "./runtime/fake-runtime";
 export { DisposerStack } from "./runtime/disposer-stack";
+export { LatestTaskGuard, type LatestTaskLease } from "./runtime/latest-task-guard";
 export { SelectionManager } from "./runtime/selection-manager";
 export { TypedEventBus } from "./runtime/typed-event-bus";
 export type {
+  AnimationRuntimePort,
+  CameraRuntimePort,
   CustomObjectDTO,
   DisplayModeId,
   EnvironmentPreset,
+  ExportRuntimePort,
   FrameCallback,
   FrameInfo,
+  InteractionRuntimePort,
   MorphTargetInfo,
   ObjectFactory,
+  PresentationRuntimePort,
   RuntimeContract,
   RuntimeEventBus,
   RuntimeEventMap,
+  SceneRuntimePort,
   Transform,
   TransformSnap,
   TransformSpace,

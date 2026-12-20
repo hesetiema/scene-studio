@@ -3,10 +3,13 @@ export {
   SceneEditorElement,
   CAPTURED_COMBOS,
   type CameraOrbit,
+  type GateCapability,
   type HotspotConfig,
   type HotspotData,
   type HotspotVector,
+  type KeyboardShortcutsMode,
   type SceneExportOptions,
+  type SessionPhase,
   type VisibilityObserver,
   type VisibilityObserverFactory,
 } from "./element/scene-editor-element";

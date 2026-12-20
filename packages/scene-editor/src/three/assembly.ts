@@ -56,6 +56,8 @@ const ASSET_ERROR_CODES: ReadonlySet<string> = new Set(Object.values(AssetErrorC
 export interface AssemblyHooks {
   /** Draw one frame. Tolerates rigs the assembly has not created yet. */
   render: (force?: boolean) => void;
+  /** Wake the runtime's unified FrameLoop when camera ease/turntable/settle needs frames. */
+  scheduleFrame: () => void;
   /** The camera moved on a damped frame; sample it and report. */
   emitViewChanging: () => void;
   /** A user gesture ended — the view is worth persisting (D22). */
@@ -240,6 +242,7 @@ export function createRigSet(context: AssemblyContext): RigSet {
       hooks.render();
       hooks.emitViewChanging();
     },
+    onScheduleFrame: () => hooks.scheduleFrame(),
     // A user gesture ends → the view is worth persisting (D22).
     onInteractionEnd: () => hooks.emitViewChange(),
   });

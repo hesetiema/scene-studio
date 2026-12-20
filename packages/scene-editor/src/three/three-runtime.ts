@@ -46,7 +46,7 @@ import type {
 } from "./viewer/gizmo-rig";
 import type { AnimationClipInfo, AnimationRig } from "./viewer/animation-rig";
 import type { RenderLoop } from "./viewer/render-loop";
-import { createFrameLoop, type FrameLoop } from "./viewer/frame-loop";
+import { createFrameLoop, RenderDirty, type FrameLoop } from "./viewer/frame-loop";
 import { collectEmbeddedCameras, orbitTargetFor } from "./viewer/embedded-cameras";
 import type { MorphRig } from "./viewer/morph-rig";
 import type { DisplayRig } from "./viewer/display-rig";
@@ -237,6 +237,11 @@ export class ThreeRuntime implements RuntimeContract {
   readonly #objectFactories = new Map<string, ObjectFactory>();
   /** Off-screen / hidden-tab pause; see `setRenderingPaused`. */
   #renderingPaused = false;
+  /** True between `webglcontextlost` and `webglcontextrestored`. */
+  #contextLost = false;
+  /** Re-entrancy guard while `#drawFrame` executes `renderLoop.render()`. */
+  #inDraw = false;
+  #cleanupContextRecovery: (() => void) | null = null;
   /** Cameras authored inside the loaded asset(s), in traversal order. */
   #cameras: ReturnType<typeof collectEmbeddedCameras> = [];
   /** Active embedded camera, or `null` for the document/orbit view. */
@@ -299,6 +304,7 @@ export class ThreeRuntime implements RuntimeContract {
       events: this.events,
       hooks: {
         render: (force) => this.#render(force),
+        scheduleFrame: () => this.#ensureAnimationLoop(),
         emitViewChanging: () => this.#emitViewChanging(),
         emitViewChange: () => this.#emitViewChange(),
         framingRoots: () => this.#framingRoots(),
@@ -343,17 +349,26 @@ export class ThreeRuntime implements RuntimeContract {
     this.#contactShadowView = rigs.contactShadowView;
     this.#gizmo = rigs.gizmo;
 
-    // Created here, not in `assembly`: the keep-alive predicate reads this
-    // runtime's own clock sources (the clip transport and the host
-    // subscriptions), and those are exactly what makes rendering stop again.
+    // Created here, not in `assembly`: the keep-alive predicate reads all
+    // continuous clock sources on one unified rAF (camera ease/turntable/settle,
+    // clip transport, and host `onFrame` callbacks) and parks immediately when
+    // every source goes idle.
     let clipPlaying = false;
     this.#frameLoop = createFrameLoop({
-      step: (info) => {
+      step: (info, now) => {
+        const cameraMoved = this.#cameraRig.stepBeforeDraw(now);
         clipPlaying = this.#animation.update(info.delta);
         if (clipPlaying) this.#contactShadow.invalidate();
+        if (cameraMoved) this.#emitViewChanging();
       },
-      draw: () => this.#render(),
-      shouldRun: () => clipPlaying || this.#frameCallbacks.size > 0,
+      draw: () => this.#drawFrame(),
+      afterDraw: () => {
+        this.#cameraRig.afterDraw();
+      },
+      shouldRun: () =>
+        !this.#renderingPaused &&
+        !this.#contextLost &&
+        (clipPlaying || this.#frameCallbacks.size > 0 || this.#cameraRig.needsFrame),
     });
 
     // Seed the sampler so mounting never fakes a camera move.
@@ -366,7 +381,13 @@ export class ThreeRuntime implements RuntimeContract {
     }
 
     this.resize();
+    this.#wireContextRecovery();
     this.#constructed = true;
+  }
+
+  /** True while the canvas WebGL context is lost and awaiting restoration. */
+  get contextLost(): boolean {
+    return this.#contextLost;
   }
 
   /** Which backend actually draws; see {@link RuntimeContract.rendererBackend}. */
@@ -435,13 +456,14 @@ export class ThreeRuntime implements RuntimeContract {
   setRenderingPaused(paused: boolean): void {
     if (paused === this.#renderingPaused) return;
     this.#renderingPaused = paused;
+    if (this.#contextLost) return;
     this.#cameraRig.setActive(!paused);
     if (paused) {
       this.#stopAnimationLoop();
       return;
     }
     this.#render(true);
-    if (this.#animation.playing || this.#frameCallbacks.size > 0) this.#ensureAnimationLoop();
+    if (this.#shouldKeepLoopRunning()) this.#ensureAnimationLoop();
   }
 
   /**
@@ -459,7 +481,7 @@ export class ThreeRuntime implements RuntimeContract {
       // The loop notices on its next frame (`shouldRun`), which is exactly one
       // frame later — no need to cancel here, and cancelling from inside a
       // callback would drop the frame in flight.
-      if (this.#frameCallbacks.size === 0 && !this.#animation.playing) {
+      if (!this.#shouldKeepLoopRunning()) {
         this.#stopAnimationLoop();
       }
     };
@@ -510,7 +532,10 @@ export class ThreeRuntime implements RuntimeContract {
     this.#syncContactShadow();
     this.#refreshCameras();
     this.#maybeAutoplay();
-    this.#render();
+    // Paint the first frame synchronously before `load` resolves (unless off-screen),
+    // so callers inspecting pixels or renderer stats immediately after `loadDocument()`
+    // see the mounted scene rather than the previous frame.
+    if (!this.#renderingPaused) this.#render(true);
     // The loop was stopped above; a host that subscribed before the document
     // existed would otherwise never get a frame again.
     if (this.#frameCallbacks.size > 0) this.#ensureAnimationLoop();
@@ -597,6 +622,9 @@ export class ThreeRuntime implements RuntimeContract {
   flushDisposers(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#cleanupContextRecovery?.();
+    this.#cleanupContextRecovery = null;
+    this.#contextLost = false;
     this.#detachMultiPivot();
     this.#selectedIds = [];
     this.#document = null;
@@ -1705,28 +1733,101 @@ export class ThreeRuntime implements RuntimeContract {
     }
   }
 
+  #wireContextRecovery(): void {
+    const target = ((this.renderer as { domElement?: EventTarget }).domElement ??
+      this.#canvas) as Partial<EventTarget> | undefined;
+    if (
+      !target ||
+      typeof target.addEventListener !== "function" ||
+      typeof target.removeEventListener !== "function"
+    ) {
+      return;
+    }
+
+    const onContextLost = (event: Event): void => {
+      event.preventDefault?.();
+      if (this.#disposed || this.#contextLost) return;
+      this.#contextLost = true;
+      this.#cameraRig.setActive(false);
+      this.#stopAnimationLoop();
+      this.events.emit("error", {
+        code: SceneErrorCode.RenderInitFailed,
+        message: "WebGL context lost; rendering paused until context is restored",
+      });
+    };
+
+    const onContextRestored = (): void => {
+      if (this.#disposed) return;
+      this.#contextLost = false;
+      this.#applyToneMapping();
+      this.#applyExposure();
+      this.#environment.rebuildAfterContextRestore();
+      this.#contactShadow.invalidate();
+      this.#batcher?.sync();
+      if (!this.#renderingPaused) {
+        this.#cameraRig.setActive(true);
+        this.#render(true);
+        if (this.#shouldKeepLoopRunning()) {
+          this.#ensureAnimationLoop();
+        }
+      }
+    };
+
+    target.addEventListener("webglcontextlost", onContextLost);
+    target.addEventListener("webglcontextrestored", onContextRestored);
+    this.#cleanupContextRecovery = () => {
+      target.removeEventListener?.("webglcontextlost", onContextLost);
+      target.removeEventListener?.("webglcontextrestored", onContextRestored);
+    };
+  }
+
+  #shouldKeepLoopRunning(): boolean {
+    return (
+      this.#animation.playing ||
+      this.#frameCallbacks.size > 0 ||
+      this.#cameraRig.needsFrame
+    );
+  }
+
   #render(force = false): void {
-    if (this.#disposed) return;
-    // The earliest host-driven frame is also the earliest moment a listener can
-    // exist, so construction-time skips are delivered here rather than lost.
-    if (this.#constructed) this.#flushDegradations();
+    if (this.#disposed || this.#contextLost) return;
     // Off-screen viewers (IntersectionObserver / hidden tab) keep their state
     // but must not draw; a capture or a resume passes `force`.
     if (this.#renderingPaused && !force) return;
-    // Dolly/orbit moves the camera without going through `autoFrame`, so the
-    // clip planes follow it here — one comparison per frame, no allocations.
-    this.#applyClipPlanes();
-    // Instance matrices are sampled before anything reads the scene: a gizmo
-    // drag moves the proxy, and the depth + colour passes must both see it.
-    this.#batcher?.sync();
-    // The shadow is a texture, not a shadow map: it has to be re-rendered when
-    // the content moves, and it must happen outside the main scene render.
-    this.#contactShadow.update();
-    this.#renderLoop?.render();
+    // OrbitControls dispatches "change" from inside `renderLoop.render()`; do
+    // not re-invalidate while that exact frame is being drawn.
+    if (this.#inDraw) return;
+    if (!this.#frameLoop) {
+      this.#drawFrame();
+      return;
+    }
+    this.#frameLoop.invalidate(RenderDirty.All, { sync: force });
+  }
+
+  #drawFrame(): void {
+    if (this.#disposed || this.#contextLost || this.#inDraw) return;
+    this.#inDraw = true;
+    try {
+      // The earliest host-driven frame is also the earliest moment a listener can
+      // exist, so construction-time skips are delivered here rather than lost.
+      if (this.#constructed) this.#flushDegradations();
+      // Dolly/orbit moves the camera without going through `autoFrame`, so the
+      // clip planes follow it here — one comparison per frame, no allocations.
+      this.#applyClipPlanes();
+      // Instance matrices are sampled before anything reads the scene: a gizmo
+      // drag moves the proxy, and the depth + colour passes must both see it.
+      this.#batcher?.sync();
+      // The shadow is a texture, not a shadow map: it has to be re-rendered when
+      // the content moves, and it must happen outside the main scene render.
+      this.#contactShadow.update();
+      this.#renderLoop?.render();
+    } finally {
+      this.#inDraw = false;
+    }
   }
 
   #ensureAnimationLoop(): void {
-    if (this.#renderingPaused) return;
+    if (this.#renderingPaused || this.#contextLost || !this.#frameLoop) return;
     this.#frameLoop.start();
   }
 

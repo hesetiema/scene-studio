@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { ViewState } from "../../core/document/schema";
 import type { AutoRotateOptions, CameraControlsOptions } from "../../runtime/runtime-contract";
 import { createTouchActionOwner } from "./touch-action-owner";
+import { createFrameLoop, type FrameLoop } from "./frame-loop";
 
 /** Minimal OrbitControls surface the runtime needs (real or injected, D22). */
 export interface OrbitControlsLike {
@@ -42,6 +43,14 @@ export interface CameraRigOptions {
   onRender: () => void;
   /** Fired once per user gesture end — the only source of `view-change` (D22). */
   onInteractionEnd: () => void;
+  /**
+   * Wake the runtime's unified `FrameLoop` when ease / turntable / damping
+   * needs frames. When omitted (standalone `createCameraRig`), the rig lazily
+   * creates a private `FrameLoop` so `frame-loop.ts` remains the sole rAF owner.
+   */
+  onScheduleFrame?: () => void;
+  /** Optional override for whether animated ease frames can be scheduled. */
+  canAnimate?: () => boolean;
 }
 
 export interface CameraRig {
@@ -79,6 +88,18 @@ export interface CameraRig {
   finishEase(): void;
   /** Stop any running ease without jumping to its goal. */
   cancelEase(): void;
+  /** True while ease, damping settle, or turntable needs the next frame. */
+  readonly needsFrame: boolean;
+  /**
+   * Phase-1 pre-draw step called by the unified `FrameLoop`.
+   * Returns `true` when ease or turntable moved the camera this frame.
+   */
+  stepBeforeDraw(now: number): boolean;
+  /**
+   * Post-draw hook called by the unified `FrameLoop` to detect whether
+   * `OrbitControls` damping has settled.
+   */
+  afterDraw(): void;
   /**
    * CSS `touch-action` for the canvas. The addon hard-codes `none` when it
    * connects (`OrbitControls`: "Disable touch scroll"), so a viewer that wants
@@ -125,7 +146,7 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   let orbit: OrbitControlsLike | null = null;
   let controls: CameraControlsOptions = {};
   let autoRotate: Required<AutoRotateOptions> | null = null;
-  let frame: number | null = null;
+  let autoRotateRunning = false;
   let lastTick = 0;
   let resumeAt = 0;
   let interacting = false;
@@ -133,10 +154,12 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   let controlsEnabled = true;
   /** Off-screen gate: loops stop but keep their configuration. */
   let active = true;
-  /** Damping settle loop: separate from the turntable loop both may want. */
-  let settleFrame: number | null = null;
+  /** Damping settle state driven by the unified FrameLoop. */
+  let settling = false;
   /** Set by the controls' `change` event; read once per settle frame. */
   let movedThisFrame = false;
+  /** Fallback private FrameLoop used only when constructed standalone without `onScheduleFrame`. */
+  let standaloneLoop: FrameLoop | null = null;
   /** Requested `touch-action`; re-applied whenever the addon grabs the canvas. */
   let touchAction: string | null = null;
   /** Holds that value against the orbit and gizmo addons (see the module). */
@@ -146,6 +169,28 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
    * user's orbit so `resetTurntableRotation()` can roll back only our share.
    */
   let turntableRadians = 0;
+
+  const canAnimate = (): boolean =>
+    options.canAnimate ? options.canAnimate() : typeof requestAnimationFrame === "function";
+
+  const wakeFrame = (): void => {
+    if (disposed || !active || !controlsEnabled) return;
+    if (options.onScheduleFrame) {
+      options.onScheduleFrame();
+      return;
+    }
+    if (!standaloneLoop) {
+      standaloneLoop = createFrameLoop({
+        step: (_info, now) => {
+          rig.stepBeforeDraw(now);
+        },
+        draw: () => options.onRender(),
+        afterDraw: () => rig.afterDraw(),
+        shouldRun: () => rig.needsFrame,
+      });
+    }
+    standaloneLoop.start();
+  };
 
   const applyToOrbit = (): void => {
     if (!orbit) return;
@@ -200,42 +245,20 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   };
 
   const stopAutoRotate = (): void => {
-    if (frame !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(frame);
-    }
-    frame = null;
+    autoRotateRunning = false;
   };
 
   const stopSettle = (): void => {
-    if (settleFrame !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(settleFrame);
-    }
-    settleFrame = null;
-  };
-
-  /**
-   * Feed OrbitControls frames until its damped motion falls under the addon's
-   * own epsilon (it stops dispatching `change`, which is what we watch).
-   *
-   * The rig never calls `update()` here: `onRender` → render loop → `update()`
-   * is the single per-frame step, so damping is not decayed twice per frame.
-   */
-  const settleTick = (): void => {
-    settleFrame = null;
-    if (disposed || !active || interacting) return;
-    movedThisFrame = false;
-    options.onRender();
-    if (!movedThisFrame) return;
-    settleFrame =
-      typeof requestAnimationFrame === "function" ? requestAnimationFrame(settleTick) : null;
+    settling = false;
   };
 
   const startSettle = (): void => {
-    if (disposed || !active || !controlsEnabled || interacting || settleFrame !== null) return;
+    if (disposed || !active || !controlsEnabled || interacting || settling) return;
     if (!orbit?.enableDamping) return;
-    if (typeof requestAnimationFrame !== "function") return;
+    if (!canAnimate()) return;
     movedThisFrame = false;
-    settleFrame = requestAnimationFrame(settleTick);
+    settling = true;
+    wakeFrame();
   };
 
   const scratchYawOffset = new THREE.Vector3();
@@ -270,7 +293,6 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
     to: CameraView;
     decayMs: number;
     startedAt: number;
-    frame: number | null;
   }
 
   let ease: EaseState | null = null;
@@ -328,54 +350,15 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   };
 
   const stopEase = (): void => {
-    if (ease?.frame != null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(ease.frame);
-    }
     ease = null;
-  };
-
-  /**
-   * A pose fade is ownerless: it is not part of the document and not a gesture,
-   * so it is dropped by anything that takes the camera over — a drag, a restored
-   * view, or teardown.
-   */
-  const easeTick = (now: number): void => {
-    if (!ease) return;
-    const state = ease;
-    state.frame = null;
-    if (disposed) {
-      stopEase();
-      return;
-    }
-
-    // Asymptotic, like model-viewer: `1 - e^-t` puts ~95% of the motion inside
-    // one `interpolation-decay`, and doubling the decay halves the speed. The
-    // progress is deliberately *not* clamped at 1 — the snap below needs the
-    // asymptote to actually approach its limit.
-    const elapsed = Math.max(0, now - state.startedAt);
-    const p = 1 - Math.exp((-3 * elapsed) / state.decayMs);
-
-    if (p >= 1 - EASE_EPSILON) {
-      applyCameraView(state.to);
-      ease = null;
-      options.onRender();
-      // The turntable was parked for the fade; hand the camera back.
-      startAutoRotate();
-      return;
-    }
-
-    applyCameraView(blendView(state.from, state.to, p));
-    options.onRender();
-    state.frame =
-      typeof requestAnimationFrame === "function" ? requestAnimationFrame(easeTick) : null;
   };
 
   const startEase = (from: CameraView, to: CameraView, decayMs: number): void => {
     if (!controlsEnabled) return;
     stopEase();
-    // Two loops cannot own the camera: the turntable waits for the fade.
+    // Two motions cannot own the camera: the turntable waits for the fade.
     stopAutoRotate();
-    if (typeof requestAnimationFrame !== "function") {
+    if (!canAnimate()) {
       applyCameraView(to);
       options.onRender();
       startAutoRotate();
@@ -386,40 +369,26 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
       to,
       decayMs: Number.isFinite(decayMs) && decayMs > 0 ? decayMs : DEFAULT_DECAY_MS,
       startedAt: nowMs(),
-      frame: null,
     };
     options.onRender();
-    ease.frame = requestAnimationFrame(easeTick);
-  };
-
-  const tick = (now: number): void => {
-    frame = null;
-    if (disposed || !active || !autoRotate?.enabled) return;
-
-    // A drag owns the camera; `end` restarts the loop after the idle delay.
-    if (interacting) return;
-
-    const delta = Math.min(Math.max(0, now - lastTick) / 1000, MAX_STEP_SECONDS);
-    lastTick = now;
-
-    if (now >= resumeAt) {
-      const step = autoRotate.degreesPerSecond * DEG_TO_RAD * delta;
-      rotateYaw(step);
-      turntableRadians += step;
-      // Rendering re-runs `OrbitControls.update()`, which re-derives its
-      // spherical state from the camera and enforces the limits.
-      options.onRender();
-    }
-
-    frame =
-      typeof requestAnimationFrame === "function" ? requestAnimationFrame(tick) : null;
+    wakeFrame();
   };
 
   const startAutoRotate = (): void => {
-    if (disposed || !active || !controlsEnabled || frame !== null || !autoRotate?.enabled) return;
-    if (typeof requestAnimationFrame !== "function") return;
+    if (
+      disposed ||
+      !active ||
+      !controlsEnabled ||
+      autoRotateRunning ||
+      !autoRotate?.enabled ||
+      ease !== null
+    ) {
+      return;
+    }
+    if (!canAnimate()) return;
     lastTick = nowMs();
-    frame = requestAnimationFrame(tick);
+    autoRotateRunning = true;
+    wakeFrame();
   };
 
   const rig: CameraRig = {
@@ -565,6 +534,56 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
     cancelEase(): void {
       stopEase();
     },
+    get needsFrame(): boolean {
+      if (disposed || !active || !controlsEnabled) return false;
+      if (ease !== null) return true;
+      if (interacting) return false;
+      return settling || (autoRotateRunning && autoRotate?.enabled === true);
+    },
+    stepBeforeDraw(now: number): boolean {
+      if (disposed || !active || !controlsEnabled) return false;
+      let cameraMoved = false;
+
+      if (ease !== null) {
+        const state = ease;
+        const elapsed = Math.max(0, now - state.startedAt);
+        const p = 1 - Math.exp((-3 * elapsed) / state.decayMs);
+        if (p >= 1 - EASE_EPSILON) {
+          applyCameraView(state.to);
+          ease = null;
+          cameraMoved = true;
+          startAutoRotate();
+        } else {
+          applyCameraView(blendView(state.from, state.to, p));
+          cameraMoved = true;
+        }
+        return cameraMoved;
+      }
+
+      if (interacting) return false;
+
+      if (settling) {
+        movedThisFrame = false;
+      }
+
+      if (autoRotateRunning && autoRotate?.enabled) {
+        const delta = Math.min(Math.max(0, now - lastTick) / 1000, MAX_STEP_SECONDS);
+        lastTick = now;
+        if (now >= resumeAt) {
+          const step = autoRotate.degreesPerSecond * DEG_TO_RAD * delta;
+          rotateYaw(step);
+          turntableRadians += step;
+          cameraMoved = true;
+        }
+      }
+
+      return cameraMoved;
+    },
+    afterDraw(): void {
+      if (settling && !movedThisFrame) {
+        settling = false;
+      }
+    },
     setEnabled(next: boolean): void {
       if (controlsEnabled === next) return;
       controlsEnabled = next;
@@ -588,6 +607,8 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
       stopAutoRotate();
       stopSettle();
       stopEase();
+      standaloneLoop?.dispose();
+      standaloneLoop = null;
       orbit?.dispose();
       orbit = null;
       touchActionOwner.dispose();

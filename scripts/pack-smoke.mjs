@@ -109,7 +109,7 @@ writeFileSync(
     join(consumer, "smoke-node.mjs"),
     [
       `import assert from "node:assert/strict";`,
-      `import { SCENE_EDITOR_VERSION, SCHEMA_VERSION, SceneDocumentSchema, parseSceneDocument, FakeRuntime, AssetCache, createResolverAssetLoader } from "@scenio/scene-editor";`,
+      `import { SCENE_EDITOR_VERSION, SCHEMA_VERSION, SceneDocumentSchema, parseSceneDocument, FakeRuntime, AssetCache, createResolverAssetLoader, BatchTransformCommand, resolvedAssetUrl } from "@scenio/scene-editor";`,
       `import { ThreeRuntime, createRenderer } from "@scenio/scene-editor/three";`,
       `assert.equal(SCENE_EDITOR_VERSION, ${JSON.stringify(pkg.version)});`,
       `const doc = ${SMOKE_DOC};`,
@@ -119,6 +119,8 @@ writeFileSync(
       `assert.equal(typeof FakeRuntime, "function");`,
       `assert.equal(typeof AssetCache, "function");`,
       `assert.equal(typeof createResolverAssetLoader, "function");`,
+      `assert.equal(typeof BatchTransformCommand, "function");`,
+      `assert.equal(resolvedAssetUrl({ url: "https://example.test/a.glb" }), "https://example.test/a.glb");`,
       `assert.equal(typeof ThreeRuntime, "function");`,
       `assert.equal(typeof createRenderer, "function");`,
       `console.log("node smoke OK");`,
@@ -150,14 +152,16 @@ writeFileSync(
   writeFileSync(
     join(consumer, "smoke.ts"),
     [
-      `import { SCHEMA_VERSION, SceneDocumentSchema, type SceneDocument, FakeRuntime } from "@scenio/scene-editor";`,
+      `import { SCHEMA_VERSION, SceneDocumentSchema, type SceneDocument, type SceneRuntimePort, type CameraRuntimePort, type ResolvedAssetHandle, FakeRuntime } from "@scenio/scene-editor";`,
       `import { ThreeRuntime, type ThreeRuntimeOptions } from "@scenio/scene-editor/three";`,
       `import { defineSceneEditor, SceneEditorElement } from "@scenio/scene-editor/element";`,
       `const doc = SceneDocumentSchema.parse(${SMOKE_DOC}) satisfies SceneDocument;`,
       `const _opts: Partial<ThreeRuntimeOptions> = { enableControls: false };`,
       `const _rt: typeof ThreeRuntime = ThreeRuntime;`,
       `const _el: typeof SceneEditorElement = SceneEditorElement;`,
-      `void defineSceneEditor; void FakeRuntime; void doc; void _opts; void _rt; void _el;`,
+      `const _port: SceneRuntimePort & CameraRuntimePort = new FakeRuntime();`,
+      `const _handle: ResolvedAssetHandle = { url: "blob:https://example.test/a", formatHint: "glb", release() {} };`,
+      `void defineSceneEditor; void FakeRuntime; void doc; void _opts; void _rt; void _el; void _port; void _handle;`,
       ``,
     ].join("\n"),
   );

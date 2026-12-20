@@ -1,39 +1,53 @@
 #!/usr/bin/env node
-// Import-boundary gate for packages/scene-editor/src.
+// Import-boundary gate for packages/scene-editor/src (SDK) and apps/playground/src (host).
 //
-// Enforces the invariants that today are upheld by discipline alone
-// (see references/repo-facts.md, 不变式 1-3):
-//
+// SDK rules (AGENTS.md Invariants 1-3):
 //   B1  only three/ and assets/ may *statically* import three.
 //       element/ may reference three only through a lazy `import()` or a
 //       type-position `import()` — never a static `import ... from`.
-//       (lazyGltfLoader() in element/ is the sanctioned example.)
 //   B2  core/ must not import element/ or three/
-//   B3  no import cycles anywhere in src/
+//   B3  no import cycles anywhere in packages/scene-editor/src/
+//
+// Playground host rules (docs/TOP_LEVEL_ARCHITECTURE.md A10):
+//   P1  studio/ui/panels/ and studio/viewer/viewer-state.ts must not statically import three
+//   P2  vent/graph/ must not import three or vent/bim/ (renderer- and BIM-agnostic 2D layer)
+//   P3  apps/playground/src/ must not reach into packages/ via relative paths
+//       (must import through @scenio/scene-editor{,/element,/three})
+//   P4  no import cycles anywhere in apps/playground/src/
 //
 // Exit 0 = clean, 1 = violations. No dependencies, no build step.
 //
-// Usage:  node scripts/check-boundaries.mjs [--root <dir>] [--quiet]
-//   --root   override the source root (default: <repo>/packages/scene-editor/src)
+// Usage:  node scripts/check-boundaries.mjs [--profile sdk|playground|all] [--root <dir>] [--quiet]
+//   --profile  which rule set to run (default: "all", or "sdk" when --root is supplied)
+//   --root     override the source root for a single profile run
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "..");
+const DEFAULT_SDK_ROOT = path.resolve(REPO_ROOT, "packages/scene-editor/src");
+const DEFAULT_PLAYGROUND_ROOT = path.resolve(REPO_ROOT, "apps/playground/src");
+
 const args = process.argv.slice(2);
 const quiet = args.includes("--quiet");
 const rootFlag = args.indexOf("--root");
-const ROOT =
-  rootFlag >= 0 && args[rootFlag + 1]
-    ? path.resolve(args[rootFlag + 1])
-    : // scripts/ -> <repo>/packages/scene-editor/src
-      path.resolve(HERE, "../packages/scene-editor/src");
+const customRoot = rootFlag >= 0 && args[rootFlag + 1] ? path.resolve(args[rootFlag + 1]) : null;
+const profileFlag = args.indexOf("--profile");
+const requestedProfile =
+  profileFlag >= 0 && args[profileFlag + 1]
+    ? args[profileFlag + 1]
+    : customRoot
+      ? "sdk"
+      : "all";
 
-const rel = (p) => path.relative(ROOT, p).replace(/\\/g, "/");
-const layerOf = (p) => rel(p).split("/")[0];
+if (!["sdk", "playground", "all"].includes(requestedProfile)) {
+  console.error(`check-boundaries: unknown --profile "${requestedProfile}" (expected sdk|playground|all)`);
+  process.exit(1);
+}
 
-// Layers allowed a STATIC three import. element/ is intentionally absent:
+// Layers allowed a STATIC three import in the SDK. element/ is intentionally absent:
 // it must stay lazy so the element entry does not pull three at module scope.
 const THREE_STATIC_ALLOWED = new Set(["three", "assets"]);
 
@@ -70,8 +84,16 @@ function importsOf(file) {
     /(?:^|\n)[ \t]*(?:import|export)[ \t]+(type[ \t]+)?([^;]*?)\bfrom[ \t]*["']([^"']+)["']/g,
   )) {
     const [, typeKw, clause, spec] = m;
-    const onlyInlineTypes = /^\{\s*type\s+[^}]+,\s*type\s+[^}]+\}$/.test((clause ?? "").trim())
-      || /^\{\s*type\s+[^}]+\}$/.test((clause ?? "").trim());
+    const trimmed = (clause ?? "").trim();
+    const onlyInlineTypes =
+      trimmed.startsWith("{") &&
+      trimmed.endsWith("}") &&
+      trimmed
+        .slice(1, -1)
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .every((part) => /^type\s+/.test(part));
     out.push({ spec, line: lineAt(m.index), kind: typeKw || onlyInlineTypes ? "type" : "static" });
   }
 
@@ -99,95 +121,197 @@ function resolveLocal(fromFile, spec) {
   return null;
 }
 
-if (!fs.existsSync(ROOT)) {
-  console.error(`check-boundaries: source root not found: ${ROOT}`);
-  process.exit(1);
+function detectCycles(files, graph, rel, ruleCode) {
+  const WHITE = 0;
+  const GREY = 1;
+  const BLACK = 2;
+  const color = new Map();
+  const reported = new Set();
+  const cycles = [];
+
+  function dfs(node, stack) {
+    color.set(node, GREY);
+    stack.push(node);
+    for (const dep of graph.get(node) ?? []) {
+      if (!graph.has(dep)) continue;
+      const c = color.get(dep) ?? WHITE;
+      if (c === GREY) {
+        const at = stack.indexOf(dep);
+        const cycle = [...stack.slice(at), dep];
+        const key = [...cycle].sort().join("|");
+        if (!reported.has(key)) {
+          reported.add(key);
+          cycles.push({ rule: ruleCode, where: cycle.map(rel).join(" -> "), detail: "import cycle" });
+        }
+      } else if (c === WHITE) {
+        dfs(dep, stack);
+      }
+    }
+    color.set(node, BLACK);
+    stack.pop();
+  }
+
+  for (const f of files) if ((color.get(f) ?? WHITE) === WHITE) dfs(f, []);
+  return cycles;
 }
 
-const files = walk(ROOT);
-const violations = [];
-const lazyThree = [];
-const graph = new Map();
+function checkSdk(rootDir) {
+  const rel = (p) => path.relative(rootDir, p).replace(/\\/g, "/");
+  const layerOf = (p) => rel(p).split("/")[0];
 
-for (const file of files) {
-  const layer = layerOf(file);
-  const deps = [];
-  for (const { spec, line, kind } of importsOf(file)) {
-    if (isThree(spec)) {
-      if (kind === "lazy") {
-        lazyThree.push(`${rel(file)}:${line}  ->  ${spec}`);
-      } else if (kind !== "type" && !THREE_STATIC_ALLOWED.has(layer)) {
+  if (!fs.existsSync(rootDir)) {
+    console.error(`check-boundaries: SDK source root not found: ${rootDir}`);
+    process.exit(1);
+  }
+
+  const files = walk(rootDir);
+  const violations = [];
+  const lazyThree = [];
+  const graph = new Map();
+
+  for (const file of files) {
+    const layer = layerOf(file);
+    const deps = [];
+    for (const { spec, line, kind } of importsOf(file)) {
+      if (isThree(spec)) {
+        if (kind === "lazy") {
+          lazyThree.push(`${rel(file)}:${line}  ->  ${spec}`);
+        } else if (kind !== "type" && !THREE_STATIC_ALLOWED.has(layer)) {
+          violations.push({
+            rule: "B1",
+            where: `${rel(file)}:${line}`,
+            detail: `layer "${layer}/" has a ${kind} import of "${spec}". Only three/ and assets/ may import three statically; element/ must stay lazy (import()).`,
+          });
+        }
+      }
+
+      const dep = resolveLocal(file, spec);
+      if (!dep) continue;
+      deps.push(dep);
+      if (layer === "core" && (layerOf(dep) === "three" || layerOf(dep) === "element")) {
         violations.push({
-          rule: "B1",
+          rule: "B2",
           where: `${rel(file)}:${line}`,
-          detail: `layer "${layer}/" has a ${kind} import of "${spec}". Only three/ and assets/ may import three statically; element/ must stay lazy (import()).`,
+          detail: `core/ imports "${rel(dep)}" — core is the leaf layer and must not depend on the adapter or DOM layer.`,
         });
       }
     }
-
-    const dep = resolveLocal(file, spec);
-    if (!dep) continue;
-    deps.push(dep);
-    if (layer === "core" && (layerOf(dep) === "three" || layerOf(dep) === "element")) {
-      violations.push({
-        rule: "B2",
-        where: `${rel(file)}:${line}`,
-        detail: `core/ imports "${rel(dep)}" — core is the leaf layer and must not depend on the adapter or DOM layer.`,
-      });
-    }
+    graph.set(file, deps);
   }
-  graph.set(file, deps);
+
+  violations.push(...detectCycles(files, graph, rel, "B3"));
+  const edges = [...graph.values()].reduce((a, b) => a + b.length, 0);
+  return { name: "sdk", files: files.length, edges, violations, lazyThree };
 }
 
-// B3: depth-first cycle detection over resolved local edges.
-const WHITE = 0;
-const GREY = 1;
-const BLACK = 2;
-const color = new Map();
-const reported = new Set();
+function checkPlayground(rootDir) {
+  const rel = (p) => path.relative(rootDir, p).replace(/\\/g, "/");
+  const packagesDir = path.resolve(REPO_ROOT, "packages");
 
-function dfs(node, stack) {
-  color.set(node, GREY);
-  stack.push(node);
-  for (const dep of graph.get(node) ?? []) {
-    const c = color.get(dep) ?? WHITE;
-    if (c === GREY) {
-      const at = stack.indexOf(dep);
-      const cycle = [...stack.slice(at), dep];
-      const key = [...cycle].sort().join("|");
-      if (!reported.has(key)) {
-        reported.add(key);
-        violations.push({ rule: "B3", where: cycle.map(rel).join(" -> "), detail: "import cycle" });
+  if (!fs.existsSync(rootDir)) {
+    console.error(`check-boundaries: playground source root not found: ${rootDir}`);
+    process.exit(1);
+  }
+
+  const files = walk(rootDir);
+  const violations = [];
+  const graph = new Map();
+
+  for (const file of files) {
+    const fileRel = rel(file);
+    const isPanelOrState =
+      fileRel.startsWith("studio/ui/panels/") || fileRel === "studio/viewer/viewer-state.ts";
+    const isVentGraph = fileRel.startsWith("vent/graph/");
+    const deps = [];
+
+    for (const { spec, line, kind } of importsOf(file)) {
+      if (isThree(spec)) {
+        if (isPanelOrState && kind !== "type") {
+          violations.push({
+            rule: "P1",
+            where: `${fileRel}:${line}`,
+            detail: `"${fileRel}" has a ${kind} import of "${spec}" — studio UI panels and viewer-state must stay decoupled from three.`,
+          });
+        }
+        if (isVentGraph) {
+          violations.push({
+            rule: "P2",
+            where: `${fileRel}:${line}`,
+            detail: `vent/graph/ imports "${spec}" — the 2D graph layer must stay renderer-agnostic (zero three imports).`,
+          });
+        }
       }
-    } else if (c === WHITE) {
-      dfs(dep, stack);
+
+      if (spec.startsWith(".")) {
+        const targetAbs = path.resolve(path.dirname(file), spec);
+        const insidePackages =
+          targetAbs === packagesDir || targetAbs.startsWith(`${packagesDir}${path.sep}`);
+        if (insidePackages) {
+          violations.push({
+            rule: "P3",
+            where: `${fileRel}:${line}`,
+            detail: `playground imports "${spec}" directly from packages/ — always consume the SDK through "@scenio/scene-editor{,/element,/three}".`,
+          });
+        }
+      }
+
+      const dep = resolveLocal(file, spec);
+      if (!dep) continue;
+      const depRel = rel(dep);
+      if (!depRel.startsWith("..")) deps.push(dep);
+
+      if (isVentGraph && depRel.startsWith("vent/bim/")) {
+        violations.push({
+          rule: "P2",
+          where: `${fileRel}:${line}`,
+          detail: `vent/graph/ imports "${depRel}" — the 2D graph layer must not depend on vent/bim/.`,
+        });
+      }
     }
+    graph.set(file, deps);
   }
-  color.set(node, BLACK);
-  stack.pop();
+
+  violations.push(...detectCycles(files, graph, rel, "P4"));
+  const edges = [...graph.values()].reduce((a, b) => a + b.length, 0);
+  return { name: "playground", files: files.length, edges, violations, lazyThree: [] };
 }
 
-for (const f of files) if ((color.get(f) ?? WHITE) === WHITE) dfs(f, []);
+const reports = [];
+if (requestedProfile === "sdk" || requestedProfile === "all") {
+  reports.push(checkSdk(customRoot ?? DEFAULT_SDK_ROOT));
+}
+if (requestedProfile === "playground" || requestedProfile === "all") {
+  reports.push(checkPlayground(customRoot ?? DEFAULT_PLAYGROUND_ROOT));
+}
 
-const edges = [...graph.values()].reduce((a, b) => a + b.length, 0);
+const totalViolations = reports.reduce((sum, r) => sum + r.violations.length, 0);
 
-if (violations.length > 0) {
-  console.error(`check-boundaries: ${violations.length} violation(s) across ${files.length} files\n`);
-  for (const v of violations) {
-    console.error(`  [${v.rule}] ${v.where}`);
-    console.error(`        ${v.detail}\n`);
+if (totalViolations > 0) {
+  for (const r of reports) {
+    if (r.violations.length === 0) continue;
+    console.error(
+      `check-boundaries [${r.name}]: ${r.violations.length} violation(s) across ${r.files} files\n`,
+    );
+    for (const v of r.violations) {
+      console.error(`  [${v.rule}] ${v.where}`);
+      console.error(`        ${v.detail}\n`);
+    }
   }
-  console.error("Fix the dependency, not the check. Rationale: AGENTS.md — Invariants 1-3.");
+  console.error(
+    "Fix the dependency, not the check. Rationale: AGENTS.md (Invariants 1-3) & docs/TOP_LEVEL_ARCHITECTURE.md (A10).",
+  );
   process.exit(1);
 }
 
 if (!quiet) {
-  console.log(
-    `check-boundaries: OK — ${files.length} files, ${edges} internal edges, 0 cycles, 0 violations.`,
-  );
-  if (lazyThree.length > 0) {
-    console.log(`\nSanctioned lazy three edges (not in the static graph): ${lazyThree.length}`);
-    for (const l of lazyThree) console.log(`  ${l}`);
+  for (const r of reports) {
+    console.log(
+      `check-boundaries [${r.name}]: OK — ${r.files} files, ${r.edges} internal edges, 0 cycles, 0 violations.`,
+    );
+    if (r.lazyThree.length > 0) {
+      console.log(`\nSanctioned lazy three edges (not in the static graph): ${r.lazyThree.length}`);
+      for (const l of r.lazyThree) console.log(`  ${l}`);
+    }
   }
 }
 process.exit(0);

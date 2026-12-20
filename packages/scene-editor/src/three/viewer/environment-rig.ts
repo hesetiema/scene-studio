@@ -5,6 +5,7 @@ import type {
   ViewState,
 } from "../../core/document/schema";
 import type { EnvironmentPreset } from "../../runtime/runtime-contract";
+import { LatestTaskGuard } from "../../runtime/latest-task-guard";
 
 /**
  * Where the neutral studio's key light sits, in probe space — kept here rather
@@ -99,6 +100,8 @@ export interface EnvironmentRig {
   setSkyboxUrl(url: string | null, asEnvironment?: boolean): void;
   /** Latest HDR texture, so the contact shadow can share its light probe. */
   readonly hdrTexture: THREE.Texture | null;
+  /** Rebuild GPU-backed PMREM / environment textures after a WebGL context restore. */
+  rebuildAfterContextRestore(): void;
   dispose(): void;
 }
 
@@ -205,9 +208,15 @@ export function createEnvironmentRig(
   /** True while the backdrop texture is *also* lighting the model. */
   let skyboxLightsScene = false;
   let studioRequest: Promise<void> | null = null;
-  /** Bumped on every `setHdr`; a slow load that lost the race disposes itself. */
-  let hdrToken = 0;
-  let skyboxToken = 0;
+  /** Last-call-wins guards: a slow load that loses the race disposes its output. */
+  const hdrGuard = new LatestTaskGuard();
+  const skyboxGuard = new LatestTaskGuard();
+  let lastHdrRequest: { load: () => Promise<string>; sourceUrl: string } | null = null;
+  let lastSkyboxRequest: {
+    load: () => Promise<string>;
+    sourceUrl: string;
+    asEnvironment: boolean;
+  } | null = null;
   let disposed = false;
 
   const renderer = options.renderer as { isWebGLRenderer?: boolean } | null | undefined;
@@ -329,7 +338,8 @@ export function createEnvironmentRig(
    * disposes whatever it produced instead of overwriting the newer map.
    */
   const swapHdr = (load: (() => Promise<string>) | null, sourceUrl: string): void => {
-    const token = ++hdrToken;
+    const lease = hdrGuard.begin();
+    lastHdrRequest = load === null ? null : { load, sourceUrl };
 
     if (load === null) {
       hdrTexture?.dispose();
@@ -352,7 +362,7 @@ export function createEnvironmentRig(
       let source: THREE.Texture | null = null;
       try {
         source = await loadEquirectTexture(await load());
-        if (disposed || token !== hdrToken) {
+        if (disposed || !lease.isCurrent()) {
           source.dispose();
           return;
         }
@@ -361,7 +371,7 @@ export function createEnvironmentRig(
         source.dispose();
         source = null;
 
-        if (disposed || token !== hdrToken) {
+        if (disposed || !lease.isCurrent()) {
           prefiltered.dispose();
           return;
         }
@@ -373,7 +383,7 @@ export function createEnvironmentRig(
         options.onEnvironmentReady?.();
       } catch (error) {
         source?.dispose();
-        if (disposed || token !== hdrToken) return;
+        if (disposed || !lease.isCurrent()) return;
         // Keep the studio room: a broken HDR must not black out the scene.
         options.onHdrError?.(error, sourceUrl);
       }
@@ -390,7 +400,8 @@ export function createEnvironmentRig(
     sourceUrl: string,
     asEnvironment: boolean,
   ): void => {
-    const token = ++skyboxToken;
+    const lease = skyboxGuard.begin();
+    lastSkyboxRequest = load === null ? null : { load, sourceUrl, asEnvironment };
 
     if (load === null) {
       skyboxTexture?.dispose();
@@ -414,7 +425,7 @@ export function createEnvironmentRig(
       let source: THREE.Texture | null = null;
       try {
         source = await loadEquirectTexture(await load());
-        if (disposed || token !== skyboxToken) {
+        if (disposed || !lease.isCurrent()) {
           source.dispose();
           return;
         }
@@ -426,7 +437,7 @@ export function createEnvironmentRig(
           );
         }
         const prefiltered = asEnvironment && canUsePmrem ? prefilter(source) : null;
-        if (disposed || token !== skyboxToken) {
+        if (disposed || !lease.isCurrent()) {
           source.dispose();
           prefiltered?.dispose();
           return;
@@ -446,7 +457,7 @@ export function createEnvironmentRig(
         options.onEnvironmentReady?.();
       } catch (error) {
         source?.dispose();
-        if (disposed || token !== skyboxToken) return;
+        if (disposed || !lease.isCurrent()) return;
         // Keep the previous backdrop: a broken panorama must not black out.
         options.onSkyboxError?.(error, sourceUrl);
       }
@@ -542,8 +553,35 @@ export function createEnvironmentRig(
       skybox = undefined;
       swapSkybox(url === null ? null : () => Promise.resolve(url), url ?? "", asEnvironment);
     },
+    rebuildAfterContextRestore(): void {
+      if (disposed) return;
+      studioTexture?.dispose();
+      studioTexture = null;
+      studioPreset = null;
+      hdrTexture?.dispose();
+      hdrTexture = null;
+      skyboxTexture?.dispose();
+      skyboxTexture = null;
+      applyEnvironment();
+      applyBackground();
+      ensureStudio();
+      if (lastHdrRequest) {
+        swapHdr(lastHdrRequest.load, lastHdrRequest.sourceUrl);
+      }
+      if (lastSkyboxRequest) {
+        swapSkybox(
+          lastSkyboxRequest.load,
+          lastSkyboxRequest.sourceUrl,
+          lastSkyboxRequest.asEnvironment,
+        );
+      }
+    },
     dispose(): void {
       disposed = true;
+      hdrGuard.dispose();
+      skyboxGuard.dispose();
+      lastHdrRequest = null;
+      lastSkyboxRequest = null;
       scene.remove(grid);
       grid.geometry.dispose();
       const materials = Array.isArray(grid.material) ? grid.material : [grid.material];

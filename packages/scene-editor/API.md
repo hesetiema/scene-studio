@@ -316,10 +316,11 @@ type Transform = {
 
 | Export | Description |
 |---|---|
-| `RuntimeContract`, `RuntimeEventBus`, `RuntimeEventMap`, `Transform` | types above |
+| `RuntimeContract`, `SceneRuntimePort`, `CameraRuntimePort`, `InteractionRuntimePort`, `PresentationRuntimePort`, `AnimationRuntimePort`, `ExportRuntimePort`, `RuntimeEventBus`, `RuntimeEventMap`, `Transform` | types above (`RuntimeContract` composes the six orthogonal capability ports) |
 | `TypedEventBus` | Default `RuntimeEventBus` implementation |
 | `FakeRuntime` | In-memory `RuntimeContract` for unit tests (no GPU) |
 | `DisposerStack` | Ordered cleanup stack; `add(fn)`, `flush()` |
+| `LatestTaskGuard`, `LatestTaskLease` | Last-call-wins async race guard (`begin()`, `cancel()`, `dispose()`, optional `AbortSignal`) |
 | `SelectionManager` | Single/multi selection set; notifies on change |
 
 ### History & commands
@@ -330,6 +331,7 @@ type Transform = {
 | `Command` | type: `{ label: string; execute(): void; undo(): void; mergeWith?(next: Command): boolean }` |
 | `HistoryState` | type: `{ canUndo, canRedo, dirty, lastCommand? }` |
 | `TransformCommand` | One transform edit as a command (`id`, `from`, `to`, apply fn); consecutive transforms on the same object within a 500 ms sliding window merge into one undo step |
+| `BatchTransformCommand`, `BatchTransformEntry` | Atomic multi-object transform command (`entries`, apply fn); consecutive drags on the exact same object set within a 500 ms sliding window merge into one undo step |
 
 ### EditorController
 
@@ -357,13 +359,16 @@ Glue between an element and a runtime: owns history, selection, document snapsho
 | Export | Description |
 |---|---|
 | `AssetCache` | Refcounted per-`assetId` cache. `retain(id)`, `release(id)`, `has`, `refCount`. Parallel retains collapse to one load; dispose at refcount 0; next retain reloads |
-| `AssetLoader` | type: `(assetId: string) => Promise<LoadedAsset>` |
+| `AssetLoader` | type: `(assetId: string, context?: AssetLoadContext) => Promise<LoadedAsset>` |
+| `AssetLoadContext` / `AssetLoadProgress` | types: `{ onProgress?, signal?: AbortSignal }` / `{ loaded, total }` |
 | `LoadedAsset` | type: `{ scene: unknown; dispose?: () => void; metadata?: unknown; animations?: readonly unknown[] }` — opaque runtime handle; glTF clips are forwarded to the runtime |
 | `AssetError` / `AssetErrorCode` | Codes: `asset-not-found`, `asset-resolve-failed`, `asset-load-failed`, `asset-unsupported-format`, `asset-disposed` |
 | `createGltfAssetLoader(options)` | `{ resolveUrl, gltfLoader, dracoLoader?, ktx2Loader? }` → `AssetLoader` |
 | `createResolverAssetLoader(options)` | `{ resolver, gltfLoader, dracoLoader?, ktx2Loader? }` → `AssetLoader`; resolve failure → `asset-resolve-failed` |
 | `createUniversalAssetLoader(options)` | Lazy multi-format `AssetLoader` supporting `.glb` / `.gltf` / `.obj` / `.stl` (`UNIVERSAL_SUPPORTED_FORMATS`), plus `inspectModel()` for model metadata |
-| `AssetResolver` | type: `{ resolve(assetId): Promise<string \| URL> }` — host owns URLs |
+| `AssetResolver` | type: `{ resolve(assetId, context?: AssetResolveContext): Promise<string \| URL \| ResolvedAssetHandle> }` — host owns URLs and optional lease-backed handles (e.g. OPFS `Blob URL` + `release()`) |
+| `ResolvedAssetHandle` / `AssetResolveContext` | types for lease-backed resolution: `{ url: string \| URL; formatHint?: string; release?(): void }`; `release()` runs idempotently on `AssetCache` disposal or post-resolve failure/abort |
+| `isResolvedAssetHandle` / `resolvedAssetUrl` | Helpers to detect `ResolvedAssetHandle` and unwrap a string URL from any `AssetResolver.resolve()` result |
 | `MinimalGltfLoader` | Structural type: `loadAsync(url)`, optional `setDRACOLoader` / `setKTX2Loader` |
 | `createLazyDecoders({ path, getRenderer? })` | Draco + KTX2 + Meshopt from one base URL. `ready()` imports/configures once (idempotent, never rejects — a module that fails drops that decoder only); `current()` is what the loader reads; `dispose()` kills the decoder workers. This is what `decoder-path` builds |
 | `DEFAULT_DECODER_CDN` / `decoderCdn(version?)` | jsDelivr base pinned to three's `REVISION`; `decoderCdn("186")` for a host that pins its own three |
@@ -534,6 +539,8 @@ The base URL holds three's own payload layout — copying `node_modules/three/ex
 | `applyTransform(id, from, to)` | method | One undoable command |
 | `applyBatchTransform(transforms)` | method | One atomic undoable command across multiple objects |
 | `transform-space` / `transformSpace` / `setTransformSpace(space)` | attribute / property / method | Gizmo coordinate space: `"world"` (default) \| `"local"`. Reflected to the `transform-space` attribute; invalid values fall back to `"world"` |
+| `keyboard-shortcuts` / `keyboardShortcuts` | attribute / property | Keyboard shortcut ownership: `"auto"` (default) handles editor undo/redo + viewer camera keys; `"none"` hands the entire key space to the host |
+| `sessionPhase` | getter | Current lifecycle/interaction phase from `SessionGate`: `"booting"` \| `"viewing"` \| `"editing"` \| `"exporting"` \| `"disposed"` |
 | `transformSnap` / `setTransformSnap(snap)` | property / method | Gizmo snap increments (`{ translation?, rotation?, scale? }`, rotation in radians; `null` disables snapping on all axes). Pre-connect writes are remembered and pushed on init |
 | `addObject(dto)` | method | Async; resolves after the object is mounted and recorded |
 | `removeObject(id)` / `reparent(id, parentId)` / `setMaterial(id, material)` | method | Undoable object-graph edits (see the facade table above) |

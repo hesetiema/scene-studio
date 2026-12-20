@@ -267,14 +267,50 @@ export interface RuntimeEventBus {
   emit<K extends keyof RuntimeEventMap>(type: K, payload: RuntimeEventMap[K]): void;
 }
 
-/** The only seam between Core/Element and any concrete runtime (D5). */
-export interface RuntimeContract {
+/**
+ * Scene graph & document projection port: mounting, incremental edits,
+ * custom object factories, and world-space content bounds.
+ */
+export interface SceneRuntimePort {
   loadDocument(doc: SceneDocument): Promise<void>;
   applyTransform(id: string, t: Transform): void;
-  clearSelection(): void;
-  select(ids: string[]): void;
-  pick(clientX: number, clientY: number): string | null;
-  flushDisposers(): void;
+  /**
+   * Register the builder behind a `custom` document object (v6), keyed by the
+   * DTO's `factory` name. Returns an unregister function; re-registering a name
+   * replaces it.
+   *
+   * The registry is read when an object is mounted, so registering before
+   * `loadDocument()` (or before an `add` command) is what matters — objects
+   * already on screen are not rebuilt. A document naming a factory this runtime
+   * does not know fails that object loudly rather than rendering a placeholder.
+   *
+   * Optional: a runtime that cannot host foreign objects omits it.
+   */
+  registerObjectFactory?(name: string, factory: ObjectFactory): () => void;
+  /** World-space size of the mounted content (`0` per axis when empty). */
+  dimensions?(): { width: number; height: number; depth: number };
+
+  // --- Incremental editing (optional) ---------------------------------------
+  // Whole-document runtimes omit these; the commands that need them raise a
+  // `lifecycle` error instead of silently editing the document without a scene.
+
+  /**
+   * Mount one object. Asset-backed objects resolve once mounted; a failure
+   * rejects and the facade surfaces it on the `error` event.
+   */
+  addObject?(dto: SceneObjectDTO): void | Promise<void>;
+  /** Unmount one object. Cascade ordering stays with the caller. */
+  removeObject?(id: string): void;
+  /** Re-attach an object under another parent (`undefined` = scene root). */
+  reparent?(id: string, parentId: string | undefined): void;
+  /** Replace or clear one object's material override. */
+  setMaterial?(id: string, material: MaterialDTO | undefined): void;
+}
+
+/**
+ * Camera, framing, turntable, embedded asset cameras, and 3D↔2D point projection.
+ */
+export interface CameraRuntimePort {
   /** Current camera/lights/environment as a persistable snapshot (D22). */
   getViewState(): ViewState;
   /** Apply a persisted view without raising view-change (D22). */
@@ -291,32 +327,6 @@ export interface RuntimeContract {
    * controls ignore it.
    */
   setCameraControls?(options: CameraControlsOptions): void;
-  /**
-   * Authoring interactions on/off: the transform gizmo (and anything else that
-   * only makes sense while editing) mounts only while this is `true`.
-   *
-   * The element drives it from its `mode` attribute — a viewer renders the model
-   * and keeps orbit/zoom, but shows no selection axes. Optional: runtimes
-   * without authoring chrome ignore it.
-   */
-  setInteractive?(interactive: boolean): void;
-  /** Current gizmo coordinate space (`"world"` default). */
-  readonly transformSpace?: TransformSpace;
-  /** Switch gizmo coordinate space (`"world"` or `"local"`). */
-  setTransformSpace?(space: TransformSpace): void;
-  /** Current gizmo snap increments (`null`/omitted disables an axis). */
-  readonly transformSnap?: TransformSnap;
-  /** Set gizmo snap increments (`null` disables snapping for that axis). */
-  setTransformSnap?(snap: TransformSnap): void;
-  /**
-   * Merge repeated primitive meshes into shared `InstancedMesh`es (draw-call
-   * batching). Live: `false` gives every object its own draw call back without
-   * a reload, `true` re-absorbs whatever is eligible.
-   *
-   * Purely a draw-time detail — the document, picking, framing and export are
-   * unaffected either way. Optional: runtimes without batching ignore it.
-   */
-  setInstancing?(enabled: boolean): void;
   /** Auto-rotation; `null` stops it. Optional for the same reason as above. */
   setAutoRotate?(options: AutoRotateOptions | null): void;
   /**
@@ -328,99 +338,13 @@ export interface RuntimeContract {
   /** Land on the last eased goal immediately (model-viewer `jumpCameraToGoal()`). */
   jumpCameraToGoal?(): void;
   /**
-   * `touch-action` on the canvas. The orbit addon hard-codes `none` when it
-   * connects, so this must be re-assertable after mount, not just DOM styling.
-   */
-  setTouchAction?(value: string): void;
-  /**
    * Undo the turntable's accumulated yaw (model-viewer
    * `resetTurntableRotation()`): the model faces front again without disturbing
    * the orbit the user dragged to. No-op when the turntable never ran.
    */
   resetTurntableRotation?(theta?: number): void;
-  /** Playback transport options (autoplay / crossfade / pause-at-end). */
-  setAnimationOptions?(options: AnimationOptions): void;
-
-  // --- Playback transport (optional) ----------------------------------------
-  // model-viewer's animation surface (`availableAnimations` / `animationName` /
-  // `paused` / `play()` / `pause()` / `currentTime` / `timeScale`). Runtimes
-  // without an animation rig omit the whole block; the element then reports an
-  // empty clip list instead of pretending to play something.
-
-  /** Clips on the mounted content, in document order. */
-  readonly animations?: AnimationClipInfo[];
-  /** `true` while a clip is advancing the mixers. */
-  readonly animationPlaying?: boolean;
-  /** Playhead of the active clip, seconds. */
-  readonly animationTime?: number;
-  /** Duration of the active clip, seconds (`0` = nothing active). */
-  readonly animationDuration?: number;
-  /** Playback rate multiplier (`timeScale`). */
-  readonly animationSpeed?: number;
-  /**
-   * Start a clip from its first frame. `objectId: null` picks the first object
-   * that has clips, `index` defaults to the first clip.
-   */
-  playAnimation?(objectId?: string | null, index?: number): boolean;
-  /** Start a clip by name (case-insensitive); `false` when no clip matches. */
-  playAnimationByName?(name: string): boolean;
-  /**
-   * Play several clips of one object at once with normalized weights (a walk
-   * cycle plus an upper-body gesture). A single layer behaves exactly like
-   * `playAnimation`.
-   */
-  playAnimationBlend?(
-    layers: readonly AnimationBlendLayer[],
-    objectId?: string | null,
-  ): boolean;
-  /** Layers currently playing, heaviest first; empty when nothing is active. */
-  readonly animationBlend?: readonly AnimationBlendLayer[];
-  /** Hold the playhead where it is; rendering continues. */
-  pauseAnimations?(): void;
-  /** Continue the paused clip without rewinding; `false` when nothing is loaded. */
-  resumeAnimations?(): boolean;
-  /** Scrub the active clip (seconds, clamped to its duration). */
-  setAnimationTime?(seconds: number): void;
-  /** Playback rate multiplier; `0` freezes the mixer. */
-  setAnimationSpeed?(speed: number): void;
   /** Fit the camera to the current content bounds (preview / "reset view"). */
   autoFrame?(): void;
-  /**
-   * Stop/resume drawing without losing state (off-screen element, hidden tab).
-   * Implementations should keep the camera, clip time and loops intact and draw
-   * one frame immediately on resume.
-   */
-  setRenderingPaused?(paused: boolean): void;
-  /**
-   * Run `callback` once per rendered frame — after the animation mixers advance
-   * and before the draw, so mutations it makes land in the same frame.
-   *
-   * This is the only hook that turns a document into your own motion: the
-   * runtime owns the loop and exposes no scene graph, so a host cannot write a
-   * frame of its own any other way.
-   *
-   * **On-demand rendering stays on-demand.** The runtime drives
-   * `requestAnimationFrame` only while a clip plays or at least one callback is
-   * subscribed; the returned function unsubscribes, and the last unsubscribe
-   * parks the loop. An idle viewer still costs zero frames.
-   *
-   * Optional: a runtime without a frame loop omits it, and a host that needs
-   * per-frame work must then drive its own loop.
-   */
-  onFrame?(callback: FrameCallback): () => void;
-  /**
-   * Register the builder behind a `custom` document object (v6), keyed by the
-   * DTO's `factory` name. Returns an unregister function; re-registering a name
-   * replaces it.
-   *
-   * The registry is read when an object is mounted, so registering before
-   * `loadDocument()` (or before an `add` command) is what matters — objects
-   * already on screen are not rebuilt. A document naming a factory this runtime
-   * does not know fails that object loudly rather than rendering a placeholder.
-   *
-   * Optional: a runtime that cannot host foreign objects omits it.
-   */
-  registerObjectFactory?(name: string, factory: ObjectFactory): () => void;
   /**
    * Viewer framing, model-viewer style: `field-of-view="auto"` (30° landscape,
    * 45° portrait) plus `camera-orbit="auto auto auto"` (front, 15° elevation,
@@ -428,8 +352,6 @@ export interface RuntimeContract {
    * document's own FOV.
    */
   frameViewer?(): void;
-  /** World-space size of the mounted content (`0` per axis when empty). */
-  dimensions?(): { width: number; height: number; depth: number };
   /**
    * Canvas-local CSS-pixel projection of a world point; `visible: false` when it
    * is behind the camera. Drives `slot="hotspot-*"` anchors.
@@ -455,26 +377,65 @@ export interface RuntimeContract {
     clientX: number,
     clientY: number,
   ): { position: [number, number, number]; normal: [number, number, number] } | null;
-  /** Render, then capture the canvas as a data URL. */
-  toDataURL?(type?: string, quality?: number): string;
-  /** Render, then capture the canvas as a Blob. */
-  toBlob?(type?: string, quality?: number): Promise<Blob | null>;
-  /** Export the document objects as GLB (`binary` default) or `.gltf` JSON. */
-  exportScene?(options?: { binary?: boolean }): Promise<ArrayBuffer | string>;
   /**
-   * Export a **document** as a Blob — the counterpart of {@link exportScene}
-   * that serializes stored transforms instead of the live ones, so preview-only
-   * state (explode offsets, display-mode materials, a gizmo mid-drag) never
-   * leaks into the file. `gltf` / `glb` / `obj`; clips stay with the asset.
-   *
-   * Optional because exporting is a host concern: a custom runtime that only
-   * paints pixels simply omits it, and `SceneEditorElement#exportScene()`
-   * rejects with a clear message instead of returning something wrong.
+   * Camera names authored inside the loaded asset(s) — glTF `node.camera`.
+   * Empty when the asset declares none.
    */
-  exportDocument?(
-    doc: SceneDocument,
-    options?: { format?: "glb" | "gltf" | "obj" },
-  ): Promise<Blob>;
+  readonly cameras?: string[];
+  /** Active embedded camera; `null` = the document/orbit view. */
+  readonly cameraName?: string | null;
+  /**
+   * Look through an authored camera (`null` restores the previous orbit view).
+   * Names set before the asset loads are remembered, not dropped.
+   */
+  setCameraByName?(name: string | null): boolean;
+}
+
+/**
+ * Authoring interaction port: selection, picking, gizmo configuration, and touch policy.
+ */
+export interface InteractionRuntimePort {
+  clearSelection(): void;
+  select(ids: string[]): void;
+  pick(clientX: number, clientY: number): string | null;
+  /**
+   * Authoring interactions on/off: the transform gizmo (and anything else that
+   * only makes sense while editing) mounts only while this is `true`.
+   *
+   * The element drives it from its `mode` attribute — a viewer renders the model
+   * and keeps orbit/zoom, but shows no selection axes. Optional: runtimes
+   * without authoring chrome ignore it.
+   */
+  setInteractive?(interactive: boolean): void;
+  /** Current gizmo coordinate space (`"world"` default). */
+  readonly transformSpace?: TransformSpace;
+  /** Switch gizmo coordinate space (`"world"` or `"local"`). */
+  setTransformSpace?(space: TransformSpace): void;
+  /** Current gizmo snap increments (`null`/omitted disables an axis). */
+  readonly transformSnap?: TransformSnap;
+  /** Set gizmo snap increments (`null` disables snapping for that axis). */
+  setTransformSnap?(snap: TransformSnap): void;
+  /**
+   * `touch-action` on the canvas. The orbit addon hard-codes `none` when it
+   * connects, so this must be re-assertable after mount, not just DOM styling.
+   */
+  setTouchAction?(value: string): void;
+}
+
+/**
+ * Presentation-only viewport overrides (never persisted into the document):
+ * batching toggle, tone mapping, exposure, shading, explode, environment/skybox, variants.
+ */
+export interface PresentationRuntimePort {
+  /**
+   * Merge repeated primitive meshes into shared `InstancedMesh`es (draw-call
+   * batching). Live: `false` gives every object its own draw call back without
+   * a reload, `true` re-absorbs whatever is eligible.
+   *
+   * Purely a draw-time detail — the document, picking, framing and export are
+   * unaffected either way. Optional: runtimes without batching ignore it.
+   */
+  setInstancing?(enabled: boolean): void;
   /** Display transfer function; presentation-only, never persisted. */
   setToneMapping?(mode: ToneMappingMode): void;
   /** Exposure multiplier applied on top of the tone mapping. */
@@ -526,18 +487,80 @@ export interface RuntimeContract {
    * before the asset loads are remembered, not dropped.
    */
   setVariant?(name: string | null): boolean;
+}
+
+/**
+ * Playback transport, morph channels, per-frame hook, and rendering pause port.
+ */
+export interface AnimationRuntimePort {
+  /** Playback transport options (autoplay / crossfade / pause-at-end). */
+  setAnimationOptions?(options: AnimationOptions): void;
+
+  // --- Playback transport (optional) ----------------------------------------
+  // model-viewer's animation surface (`availableAnimations` / `animationName` /
+  // `paused` / `play()` / `pause()` / `currentTime` / `timeScale`). Runtimes
+  // without an animation rig omit the whole block; the element then reports an
+  // empty clip list instead of pretending to play something.
+
+  /** Clips on the mounted content, in document order. */
+  readonly animations?: AnimationClipInfo[];
+  /** `true` while a clip is advancing the mixers. */
+  readonly animationPlaying?: boolean;
+  /** Playhead of the active clip, seconds. */
+  readonly animationTime?: number;
+  /** Duration of the active clip, seconds (`0` = nothing active). */
+  readonly animationDuration?: number;
+  /** Playback rate multiplier (`timeScale`). */
+  readonly animationSpeed?: number;
   /**
-   * Camera names authored inside the loaded asset(s) — glTF `node.camera`.
-   * Empty when the asset declares none.
+   * Start a clip from its first frame. `objectId: null` picks the first object
+   * that has clips, `index` defaults to the first clip.
    */
-  readonly cameras?: string[];
-  /** Active embedded camera; `null` = the document/orbit view. */
-  readonly cameraName?: string | null;
+  playAnimation?(objectId?: string | null, index?: number): boolean;
+  /** Start a clip by name (case-insensitive); `false` when no clip matches. */
+  playAnimationByName?(name: string): boolean;
   /**
-   * Look through an authored camera (`null` restores the previous orbit view).
-   * Names set before the asset loads are remembered, not dropped.
+   * Play several clips of one object at once with normalized weights (a walk
+   * cycle plus an upper-body gesture). A single layer behaves exactly like
+   * `playAnimation`.
    */
-  setCameraByName?(name: string | null): boolean;
+  playAnimationBlend?(
+    layers: readonly AnimationBlendLayer[],
+    objectId?: string | null,
+  ): boolean;
+  /** Layers currently playing, heaviest first; empty when nothing is active. */
+  readonly animationBlend?: readonly AnimationBlendLayer[];
+  /** Hold the playhead where it is; rendering continues. */
+  pauseAnimations?(): void;
+  /** Continue the paused clip without rewinding; `false` when nothing is loaded. */
+  resumeAnimations?(): boolean;
+  /** Scrub the active clip (seconds, clamped to its duration). */
+  setAnimationTime?(seconds: number): void;
+  /** Playback rate multiplier; `0` freezes the mixer. */
+  setAnimationSpeed?(speed: number): void;
+  /**
+   * Stop/resume drawing without losing state (off-screen element, hidden tab).
+   * Implementations should keep the camera, clip time and loops intact and draw
+   * one frame immediately on resume.
+   */
+  setRenderingPaused?(paused: boolean): void;
+  /**
+   * Run `callback` once per rendered frame — after the animation mixers advance
+   * and before the draw, so mutations it makes land in the same frame.
+   *
+   * This is the only hook that turns a document into your own motion: the
+   * runtime owns the loop and exposes no scene graph, so a host cannot write a
+   * frame of its own any other way.
+   *
+   * **On-demand rendering stays on-demand.** The runtime drives
+   * `requestAnimationFrame` only while a clip plays or at least one callback is
+   * subscribed; the returned function unsubscribes, and the last unsubscribe
+   * parks the loop. An idle viewer still costs zero frames.
+   *
+   * Optional: a runtime without a frame loop omits it, and a host that needs
+   * per-frame work must then drive its own loop.
+   */
+  onFrame?(callback: FrameCallback): () => void;
   /** Morph channels on the mounted content, with weights and animation state. */
   readonly morphTargets?: MorphTargetInfo[];
   /**
@@ -550,22 +573,48 @@ export interface RuntimeContract {
     targetIndex: number,
     value: number,
   ): boolean;
+}
 
-  // --- Incremental editing (optional) ---------------------------------------
-  // Whole-document runtimes omit these; the commands that need them raise a
-  // `lifecycle` error instead of silently editing the document without a scene.
-
+/**
+ * Snapshot capture and document-faithful 3D export port.
+ */
+export interface ExportRuntimePort {
+  /** Render, then capture the canvas as a data URL. */
+  toDataURL?(type?: string, quality?: number): string;
+  /** Render, then capture the canvas as a Blob. */
+  toBlob?(type?: string, quality?: number): Promise<Blob | null>;
+  /** Export the document objects as GLB (`binary` default) or `.gltf` JSON. */
+  exportScene?(options?: { binary?: boolean }): Promise<ArrayBuffer | string>;
   /**
-   * Mount one object. Asset-backed objects resolve once mounted; a failure
-   * rejects and the facade surfaces it on the `error` event.
+   * Export a **document** as a Blob — the counterpart of {@link exportScene}
+   * that serializes stored transforms instead of the live ones, so preview-only
+   * state (explode offsets, display-mode materials, a gizmo mid-drag) never
+   * leaks into the file. `gltf` / `glb` / `obj`; clips stay with the asset.
+   *
+   * Optional because exporting is a host concern: a custom runtime that only
+   * paints pixels simply omits it, and `SceneEditorElement#exportScene()`
+   * rejects with a clear message instead of returning something wrong.
    */
-  addObject?(dto: SceneObjectDTO): void | Promise<void>;
-  /** Unmount one object. Cascade ordering stays with the caller. */
-  removeObject?(id: string): void;
-  /** Re-attach an object under another parent (`undefined` = scene root). */
-  reparent?(id: string, parentId: string | undefined): void;
-  /** Replace or clear one object's material override. */
-  setMaterial?(id: string, material: MaterialDTO | undefined): void;
+  exportDocument?(
+    doc: SceneDocument,
+    options?: { format?: "glb" | "gltf" | "obj" },
+  ): Promise<Blob>;
+}
+
+/**
+ * The only seam between Core/Element and any concrete runtime (D5).
+ * Composed from six orthogonal capability ports so custom runtimes and readers
+ * can reason about each capability domain independently while keeping one flat
+ * contract surface.
+ */
+export interface RuntimeContract
+  extends SceneRuntimePort,
+    CameraRuntimePort,
+    InteractionRuntimePort,
+    PresentationRuntimePort,
+    AnimationRuntimePort,
+    ExportRuntimePort {
+  flushDisposers(): void;
 
   readonly events: RuntimeEventBus;
 

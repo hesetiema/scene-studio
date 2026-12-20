@@ -23,9 +23,10 @@ export interface AssetLoadProgress {
   total: number;
 }
 
-/** Optional per-load context handed to the loader (progress reporting). */
+/** Optional per-load context handed to the loader (progress reporting and cancellation). */
 export interface AssetLoadContext {
-  onProgress?: (progress: AssetLoadProgress) => void;
+  readonly onProgress?: (progress: AssetLoadProgress) => void;
+  readonly signal?: AbortSignal;
 }
 
 export type AssetLoader = (

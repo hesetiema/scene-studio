@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createFrameLoop, DEFAULT_MAX_DELTA } from "../../src/three/viewer/frame-loop";
+import {
+  createFrameLoop,
+  DEFAULT_MAX_DELTA,
+  RenderDirty,
+} from "../../src/three/viewer/frame-loop";
 
 /**
  * The frame loop is the only place the renderer touches
@@ -201,5 +205,52 @@ describe("frame loop", () => {
     clock.step(32);
     expect(first[0]).toBe(first[1]);
     expect(first[0]).toBe(second[0]);
+  });
+
+  it("coalesces multiple invalidate() calls into a single rAF draw and parks cleanly", () => {
+    const clock = manualClock();
+    const masks: number[] = [];
+    const order: string[] = [];
+    const loop = createFrameLoop({
+      raf: clock.raf,
+      caf: clock.caf,
+      step: () => order.push("step"),
+      draw: (_info, mask) => {
+        order.push("draw");
+        masks.push(mask);
+      },
+      afterDraw: () => order.push("afterDraw"),
+      shouldRun: () => false,
+    });
+
+    loop.invalidate(RenderDirty.Visual);
+    loop.invalidate(RenderDirty.Transform);
+    loop.invalidate(RenderDirty.Camera);
+
+    expect(clock.pending).toBe(1);
+    expect(loop.dirtyMask).toBe(RenderDirty.Visual | RenderDirty.Transform | RenderDirty.Camera);
+
+    clock.step(16);
+    expect(masks).toEqual([RenderDirty.Visual | RenderDirty.Transform | RenderDirty.Camera]);
+    expect(order).toEqual(["step", "draw", "afterDraw"]);
+    expect(loop.dirtyMask).toBe(RenderDirty.None);
+    expect(loop.running).toBe(false);
+    expect(clock.pending).toBe(0);
+  });
+
+  it("flushes synchronously on invalidate(..., { sync: true })", () => {
+    const clock = manualClock();
+    const masks: number[] = [];
+    const loop = createFrameLoop({
+      raf: clock.raf,
+      caf: clock.caf,
+      draw: (_info, mask) => masks.push(mask),
+      shouldRun: () => false,
+    });
+
+    loop.invalidate(RenderDirty.All, { sync: true });
+    expect(masks).toEqual([RenderDirty.All]);
+    expect(clock.pending).toBe(0);
+    expect(loop.dirtyMask).toBe(RenderDirty.None);
   });
 });

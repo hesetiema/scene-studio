@@ -3,6 +3,7 @@ import type {
   DisplayModeId,
   EnvironmentPreset,
   FrameCallback,
+  MorphTargetInfo,
   ObjectFactory,
   RuntimeContract,
   Transform,
@@ -17,9 +18,11 @@ import type {
 } from "../core/document/schema";
 import { ThreeRuntime } from "../three/three-runtime";
 import type { SceneEditorPlugin } from "../plugins/plugin";
-import type { AssetResolver } from "../assets/resolver-asset-loader";
-import type { MorphTargetInfo } from "../runtime/runtime-contract";
-import { createResolverAssetLoader } from "../assets/resolver-asset-loader";
+import {
+  createResolverAssetLoader,
+  resolvedAssetUrl,
+  type AssetResolver,
+} from "../assets/resolver-asset-loader";
 import { AssetCache } from "../assets/asset-cache";
 import type {
   GltfDecoders,
@@ -51,6 +54,9 @@ import {
 } from "./attribute-math";
 import { SlotChrome, type HotspotConfig, type HotspotData } from "./slot-chrome";
 import { ViewerAttributes, displayModeFrom, explodeFrom } from "./viewer-attributes";
+import { SessionGate, type GateCapability, type SessionPhase } from "./session-gate";
+
+export type { GateCapability, SessionPhase } from "./session-gate";
 
 // The hotspot vocabulary lives next to the code that produces it; it is still
 // exported from this module because `element-entry.ts` re-exports it from here.
@@ -279,6 +285,21 @@ const VIEW_ATTRIBUTES: ReadonlySet<string> = new Set([
 /** `<scene-editor mode="viewer">` vs `mode="editor"` (see `SceneEditorElement.mode`). */
 export type SceneEditorMode = "viewer" | "editor";
 
+/**
+ * Keyboard shortcut ownership (`keyboard-shortcuts`):
+ * - `"auto"` (default): element handles editor undo/redo + reserved tool keys and viewer camera keys.
+ * - `"none"`: host owns all keyboard shortcuts; element ignores keydown completely.
+ */
+export type KeyboardShortcutsMode = "auto" | "none";
+
+function keyboardShortcutsFrom(value: string | null): KeyboardShortcutsMode {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === "none" || normalized === "off" || normalized === "false") {
+    return "none";
+  }
+  return "auto";
+}
+
 function transformSpaceFrom(value: string | null): TransformSpace {
   return value?.trim().toLowerCase() === "local" ? "local" : "world";
 }
@@ -307,7 +328,7 @@ export class SceneEditorElement extends HTMLElement {
     const resolveAsset = options?.assetResolver
       ? async (assetId: string): Promise<string> => {
           const resolved = await options.assetResolver!.resolve(assetId);
-          return typeof resolved === "string" ? resolved : resolved.href;
+          return resolvedAssetUrl(resolved);
         }
       : undefined;
     return new ThreeRuntime({
@@ -376,6 +397,7 @@ export class SceneEditorElement extends HTMLElement {
       "decoder-cdn",
       "instancing",
       "transform-space",
+      "keyboard-shortcuts",
       ...VIEW_ATTRIBUTES,
       ...CAMERA_ATTRIBUTES,
       ...INTERACTION_ATTRIBUTES,
@@ -614,8 +636,8 @@ export class SceneEditorElement extends HTMLElement {
    * mounts content, and `loaded` / `modelIsVisible` both read it.
    */
   #contentLoaded = false;
-  /** True while `exportDocument()` or `exportScene()` is in flight. */
-  #exporting = false;
+  /** Centralized session lifecycle, mode, and export-lock state machine (A7). */
+  readonly #gate = new SessionGate();
   /** Remembered gizmo snap increments so pre-connect writes survive until init. */
   #transformSnap: TransformSnap = {};
 
@@ -671,7 +693,8 @@ export class SceneEditorElement extends HTMLElement {
 
   attributeChangedCallback(name: string, _old: string | null, value: string | null): void {
     // Freeze viewport/display/camera/lighting/playback attribute projections while exporting.
-    if (this.#exporting) return;
+    if (this.#gate.exporting) return;
+    if (name === "keyboard-shortcuts") return;
     if (name === "mode") {
       this.#applyMode();
       return;
@@ -771,6 +794,7 @@ export class SceneEditorElement extends HTMLElement {
     }
     if (this.#editor) return;
     if (this.#wasDisconnected) {
+      this.#gate.resetForReconnect();
       this.#resetReady();
       this.#ready.catch(() => {});
       this.#wasDisconnected = false;
@@ -780,6 +804,7 @@ export class SceneEditorElement extends HTMLElement {
 
   disconnectedCallback(): void {
     this.#wasDisconnected = true;
+    this.#gate.markDisposed();
     this.#abort?.abort();
     this.#abort = null;
     // The next connect builds a new runtime: the mode has to be pushed again.
@@ -930,7 +955,25 @@ export class SceneEditorElement extends HTMLElement {
 
   /** True while a model export (`exportDocument` / `exportScene`) is in flight. */
   get exporting(): boolean {
-    return this.#exporting;
+    return this.#gate.exporting;
+  }
+
+  /** Current interaction/lifecycle phase managed by {@link SessionGate}. */
+  get sessionPhase(): SessionPhase {
+    return this.#gate.phase;
+  }
+
+  /**
+   * Keyboard shortcut ownership (`keyboard-shortcuts="auto" | "none"`).
+   * Set to `"none"` when a host manages global undo/hotkeys itself.
+   */
+  get keyboardShortcuts(): KeyboardShortcutsMode {
+    return keyboardShortcutsFrom(this.getAttribute("keyboard-shortcuts"));
+  }
+
+  set keyboardShortcuts(value: KeyboardShortcutsMode) {
+    if (value === "none") this.setAttribute("keyboard-shortcuts", "none");
+    else this.removeAttribute("keyboard-shortcuts");
   }
 
   /**
@@ -1054,7 +1097,7 @@ export class SceneEditorElement extends HTMLElement {
 
   /** Switch gizmo coordinate space (`"world"` or `"local"`). */
   setTransformSpace(space: TransformSpace): void {
-    if (this.#exporting) return;
+    if (this.#gate.exporting) return;
     const normalized = transformSpaceFrom(space);
     if (this.getAttribute("transform-space") !== normalized) {
       this.setAttribute("transform-space", normalized);
@@ -1074,7 +1117,7 @@ export class SceneEditorElement extends HTMLElement {
 
   /** Set gizmo snap increments (`null` disables snapping on all three axes). */
   setTransformSnap(snap: TransformSnap | null): void {
-    if (this.#exporting) return;
+    if (this.#gate.exporting) return;
     const normalized: TransformSnap =
       snap === null ? { translation: null, rotation: null, scale: null } : { ...snap };
     this.#transformSnap = { ...this.#transformSnap, ...normalized };
@@ -1141,7 +1184,7 @@ export class SceneEditorElement extends HTMLElement {
    * document, so it never marks the scene dirty.
    */
   frameModel(): void {
-    if (this.#exporting) return;
+    if (this.#gate.exporting) return;
     this.#requireEditor().runtime.autoFrame?.();
   }
 
@@ -1277,22 +1320,17 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   #assertNotExporting(action: string): void {
-    if (this.#exporting) {
-      throw new SceneEditorError(
-        SceneErrorCode.Lifecycle,
-        `Cannot ${action} while a model export is in progress`,
-      );
-    }
+    this.#gate.assertNotExporting(action);
   }
 
   async #runExport<T>(work: () => Promise<T>): Promise<T> {
-    this.#assertNotExporting("start another export");
-    this.#exporting = true;
+    this.#gate.assertNotExporting("start another export");
+    this.#gate.setExporting(true);
     this.dataset.exporting = "true";
     try {
       return await work();
     } finally {
-      this.#exporting = false;
+      this.#gate.setExporting(false);
       delete this.dataset.exporting;
     }
   }
@@ -1309,11 +1347,11 @@ export class SceneEditorElement extends HTMLElement {
     if (!host) return this.#createSrcResolver();
     const reserved = this.#createSrcResolver();
     return {
-      resolve: async (assetId) => {
+      resolve: async (assetId, context) => {
         if (assetId === SRC_ASSET_ID || assetId === this.#fileAssetId) {
           return reserved.resolve(assetId);
         }
-        return host.resolve(assetId);
+        return context ? host.resolve(assetId, context) : host.resolve(assetId);
       },
     };
   }
@@ -1341,6 +1379,7 @@ export class SceneEditorElement extends HTMLElement {
    */
   #applyMode(): void {
     const mode = this.mode;
+    this.#gate.setMode(mode);
     if (this.getAttribute("data-mode") !== mode) this.setAttribute("data-mode", mode);
     const editor = this.#editor;
     if (!editor) return;
@@ -1493,7 +1532,7 @@ export class SceneEditorElement extends HTMLElement {
    * scene falls back to model-viewer's default front view rather than failing.
    */
   setCameraOrbit(orbit: Partial<CameraOrbit>): boolean {
-    if (this.#exporting) return false;
+    if (this.#gate.exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime) return false;
     const view = runtime.getViewState();
@@ -1515,7 +1554,7 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   setCameraTarget(target: readonly [number, number, number]): boolean {
-    if (this.#exporting) return false;
+    if (this.#gate.exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime) return false;
     const view = runtime.getViewState();
@@ -1532,7 +1571,7 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   setFieldOfView(degrees: number): boolean {
-    if (this.#exporting) return false;
+    if (this.#gate.exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime || !Number.isFinite(degrees) || degrees <= 0) return false;
     const view = runtime.getViewState();
@@ -1584,7 +1623,7 @@ export class SceneEditorElement extends HTMLElement {
    * nothing to play.
    */
   play(): boolean {
-    if (this.#exporting) return false;
+    if (this.#gate.exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime?.playAnimation) return false;
     this.#explicitPause = false;
@@ -1680,7 +1719,7 @@ export class SceneEditorElement extends HTMLElement {
    * the next load, which is also what the `camera-name` attribute does.
    */
   setCameraByName(name: string | null): boolean {
-    if (this.#exporting) return false;
+    if (this.#gate.exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime?.setCameraByName) return false;
     if (name === null) {
@@ -1698,7 +1737,7 @@ export class SceneEditorElement extends HTMLElement {
    * `false` when the runtime cannot do it (no turntable support).
    */
   resetTurntableRotation(theta?: number): boolean {
-    if (this.#exporting) return false;
+    if (this.#gate.exporting) return false;
     const runtime = this.#editor?.runtime;
     if (!runtime?.resetTurntableRotation) return false;
     runtime.resetTurntableRotation(theta);
@@ -1722,7 +1761,7 @@ export class SceneEditorElement extends HTMLElement {
     targetIndex: number,
     value: number,
   ): boolean {
-    if (this.#exporting) return false;
+    if (this.#gate.exporting) return false;
     return (
       this.#editor?.runtime.setMorphInfluence?.(objectId, meshIndex, targetIndex, value) ??
       false
@@ -1940,10 +1979,8 @@ export class SceneEditorElement extends HTMLElement {
             CLICK_DRAG_THRESHOLD_PX);
       pointerDown = null;
       if (dragged) return;
-      // Mutating/selection interactions pause while a model export is in flight.
-      if (this.#exporting) return;
-      // A viewer has no selection at all — orbit is its only pointer verb.
-      if (this.mode === "viewer") return;
+      // Selection requires an active editing session (not exporting, not viewer).
+      if (!this.#gate.can("edit")) return;
       // `disable-tap` keeps orbit/zoom but never turns a click into a selection.
       if (this.hasAttribute("disable-tap")) return;
       const picked = runtime.pick(event.clientX, event.clientY);
@@ -1968,11 +2005,11 @@ export class SceneEditorElement extends HTMLElement {
 
     // One TransformControls drag → one undoable command (D15 / P2-T6).
     runtime.events.on("transform-commit", ({ id, from, to }) => {
-      if (this.#exporting) return;
+      if (this.#gate.exporting) return;
       editor.applyTransform(id, from, to);
     });
     runtime.events.on("batch-transform-commit", ({ transforms }) => {
-      if (this.#exporting) return;
+      if (this.#gate.exporting) return;
       editor.applyBatchTransform(transforms);
     });
 
@@ -2140,6 +2177,8 @@ export class SceneEditorElement extends HTMLElement {
    * `ready` — the element itself is up and the host can `unuse()` the plugin.
    */
   #publishReady(editor: SceneEditor): void {
+    this.#gate.setMode(this.mode);
+    this.#gate.markReady();
     // Slots live in the light DOM (no shadow root): adopt whatever is already
     // there, then keep watching for later additions.
     this.#slots.observe();
@@ -2208,16 +2247,17 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   #onKeyDown = (event: Event): void => {
+    if (this.keyboardShortcuts === "none") return;
     const editor = this.#editor;
     if (!editor) return;
     // Focus domain (D20): ignore keys unless focus is inside this element.
     const active = document.activeElement;
     if (active !== this && !this.contains(active)) return;
     // Freeze both authoring shortcuts and viewer camera keys while exporting.
-    if (this.#exporting) return;
+    if (!this.#gate.can("navigate")) return;
     // Editor keys (undo/redo + reserved G/R/S) are authoring commands; a viewer
     // must not swallow them, so the browser keeps the whole key space.
-    if (this.mode === "editor") editor.handleKeyDown(event as KeyboardEvent);
+    if (this.#gate.can("edit")) editor.handleKeyDown(event as KeyboardEvent);
     // Viewer navigation is the fallback for keys the editor did not claim, so a
     // host with edit shortcuts never loses them to camera keys.
     const key = event as KeyboardEvent;

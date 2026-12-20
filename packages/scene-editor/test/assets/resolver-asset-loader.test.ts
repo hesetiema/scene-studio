@@ -1,8 +1,24 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { createResolverAssetLoader } from "../../src/assets/resolver-asset-loader";
+import {
+  createResolverAssetLoader,
+  isResolvedAssetHandle,
+  resolvedAssetUrl,
+  type ResolvedAssetHandle,
+} from "../../src/assets/resolver-asset-loader";
+import { AssetCache } from "../../src/assets/asset-cache";
 import { AssetError, AssetErrorCode } from "../../src/assets/asset-error";
 import type { MinimalGltfLoader } from "../../src/assets/gltf-asset-loader";
+import {
+  BatchTransformCommand,
+  type AnimationRuntimePort,
+  type CameraRuntimePort,
+  type ExportRuntimePort,
+  type InteractionRuntimePort,
+  type PresentationRuntimePort,
+  type RuntimeContract,
+  type SceneRuntimePort,
+} from "../../src/index";
 
 function stubGltf(name = "m"): MinimalGltfLoader {
   return {
@@ -179,5 +195,137 @@ describe("createResolverAssetLoader (AssetResolver contract)", () => {
 
     // The resolved address is what failed, so it is what the message names.
     await expect(load("gone")).rejects.toThrow(/^Failed to load asset: \/a\/gone\.glb$/);
+  });
+
+  it("supports ResolvedAssetHandle with formatHint and releases lease idempotently on dispose", async () => {
+    const release = vi.fn();
+    const gltfLoader = stubGltf();
+    const resolve = vi.fn(
+      async (): Promise<ResolvedAssetHandle> => ({
+        url: "blob:https://example.test/550e8400-e29b-41d4-a716-446655440000",
+        formatHint: ".GLB",
+        release,
+      }),
+    );
+
+    const cache = new AssetCache(createResolverAssetLoader({ resolver: { resolve }, gltfLoader }));
+    // Neither URL nor assetId carries an extension — explicit formatHint must win.
+    const asset = await cache.retain("opfs-opaque-id");
+    expect(asset.scene).toBeDefined();
+    expect(release).not.toHaveBeenCalled();
+
+    // Second retain shares the same entry; releasing once must keep the lease alive.
+    await cache.retain("opfs-opaque-id");
+    cache.release("opfs-opaque-id");
+    expect(release).not.toHaveBeenCalled();
+
+    // Final release drops refCount to 0 → disposes asset and releases the lease exactly once.
+    cache.release("opfs-opaque-id");
+    expect(release).toHaveBeenCalledTimes(1);
+
+    // Manual double dispose stays idempotent.
+    asset.dispose?.();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases ResolvedAssetHandle lease when format is unsupported or load fails", async () => {
+    const releaseUnsupported = vi.fn();
+    const loadUnsupported = createResolverAssetLoader({
+      resolver: {
+        resolve: async () => ({
+          url: "blob:https://example.test/raw",
+          formatHint: "fbx",
+          release: releaseUnsupported,
+        }),
+      },
+      gltfLoader: stubGltf(),
+    });
+    await expect(loadUnsupported("opaque")).rejects.toMatchObject({
+      code: AssetErrorCode.UnsupportedFormat,
+    });
+    expect(releaseUnsupported).toHaveBeenCalledTimes(1);
+
+    const releaseFailed = vi.fn();
+    const loadFailed = createResolverAssetLoader({
+      resolver: {
+        resolve: async () => ({
+          url: "blob:https://example.test/broken",
+          formatHint: "glb",
+          release: releaseFailed,
+        }),
+      },
+      gltfLoader: {
+        loadAsync: async () => {
+          throw new Error("corrupt buffer");
+        },
+      },
+    });
+    await expect(loadFailed("opaque")).rejects.toMatchObject({
+      code: AssetErrorCode.LoadFailed,
+    });
+    expect(releaseFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards AbortSignal/context to resolver and releases lease if aborted mid-flight", async () => {
+    const controller = new AbortController();
+    const resolve = vi.fn(async (_id: string) => "https://cdn.example/a.glb");
+    const loadPreAborted = createResolverAssetLoader({
+      resolver: { resolve },
+      gltfLoader: stubGltf(),
+    });
+
+    controller.abort(new Error("cancelled"));
+    await expect(loadPreAborted("a", { signal: controller.signal })).rejects.toMatchObject({
+      code: AssetErrorCode.LoadFailed,
+      detail: { assetId: "a", aborted: true },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+
+    // Abort after resolve returns: must release the handle and skip gltfLoader.
+    const midController = new AbortController();
+    const releaseMid = vi.fn();
+    const gltfLoader = stubGltf();
+    const resolveMid = vi.fn(async (_id: string, ctx?: { signal?: AbortSignal }) => {
+      expect(ctx?.signal).toBe(midController.signal);
+      midController.abort();
+      return {
+        url: "blob:https://example.test/mid",
+        formatHint: "glb",
+        release: releaseMid,
+      };
+    });
+    const loadMidAborted = createResolverAssetLoader({
+      resolver: { resolve: resolveMid },
+      gltfLoader,
+    });
+
+    await expect(loadMidAborted("b", { signal: midController.signal })).rejects.toMatchObject({
+      code: AssetErrorCode.LoadFailed,
+      detail: { assetId: "b", aborted: true },
+    });
+    expect(releaseMid).toHaveBeenCalledTimes(1);
+    expect(gltfLoader.loadAsync).not.toHaveBeenCalled();
+  });
+
+  it("exposes helper guards and Phase 0 core exports cleanly", () => {
+    const handle: ResolvedAssetHandle = { url: new URL("https://cdn.example/m.glb") };
+    expect(isResolvedAssetHandle(handle)).toBe(true);
+    expect(isResolvedAssetHandle("https://cdn.example/m.glb")).toBe(false);
+    expect(resolvedAssetUrl(handle)).toBe("https://cdn.example/m.glb");
+    expect(resolvedAssetUrl(new URL("https://cdn.example/n.glb"))).toBe("https://cdn.example/n.glb");
+    expect(typeof BatchTransformCommand).toBe("function");
+
+    // Compile-time check that RuntimeContract remains assignable to every capability port.
+    type AssertAssignable<T, U extends T> = [T, U];
+    type _CheckPorts = [
+      AssertAssignable<SceneRuntimePort, RuntimeContract>,
+      AssertAssignable<CameraRuntimePort, RuntimeContract>,
+      AssertAssignable<InteractionRuntimePort, RuntimeContract>,
+      AssertAssignable<PresentationRuntimePort, RuntimeContract>,
+      AssertAssignable<AnimationRuntimePort, RuntimeContract>,
+      AssertAssignable<ExportRuntimePort, RuntimeContract>,
+    ];
+    const _ok: _CheckPorts | null = null;
+    expect(_ok).toBeNull();
   });
 });

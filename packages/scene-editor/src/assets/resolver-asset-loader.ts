@@ -11,9 +11,57 @@ import {
 } from "./gltf-asset-loader";
 import { collectMaterialVariants } from "./material-variants";
 
-/** Host-provided URL resolution (design §10). SDK never hardcodes asset paths. */
+/**
+ * Rich resolution handle returned by a host `AssetResolver` when the resolved
+ * URL owns a lifecycle (e.g. a disk-backed OPFS `File` wrapped in a `blob:` URL
+ * plus a Web Lock read lease).
+ *
+ * `release()` is called idempotently when the loaded asset is disposed (when
+ * `AssetCache` refCount hits 0) or if loading fails/aborts after resolution.
+ */
+export interface ResolvedAssetHandle {
+  readonly url: string | URL;
+  /** Optional format override (e.g. `"glb"` or `"gltf"`) for extensionless URLs. */
+  readonly formatHint?: string;
+  /** Idempotent cleanup hook for revoking Blob URLs and releasing storage leases. */
+  release?(): void;
+}
+
+/** Per-resolve context forwarded from `AssetCache.retain()` (progress + cancellation). */
+export type AssetResolveContext = AssetLoadContext;
+
+/** Host-provided URL or lease-backed handle resolution (design §10). SDK never hardcodes asset paths. */
 export interface AssetResolver {
-  resolve(assetId: string): Promise<string | URL>;
+  resolve(
+    assetId: string,
+    context?: AssetResolveContext,
+  ): Promise<string | URL | ResolvedAssetHandle>;
+}
+
+/** Type guard for lease-backed `ResolvedAssetHandle` return values. */
+export function isResolvedAssetHandle(
+  value: string | URL | ResolvedAssetHandle,
+): value is ResolvedAssetHandle {
+  return typeof value === "object" && value !== null && "url" in value;
+}
+
+/** Extract a string URL from any `AssetResolver.resolve()` result. */
+export function resolvedAssetUrl(value: string | URL | ResolvedAssetHandle): string {
+  const raw = isResolvedAssetHandle(value) ? value.url : value;
+  return typeof raw === "string" ? raw : raw.href;
+}
+
+function normalizeFormatHint(hint: string | undefined): string | null {
+  if (!hint) return null;
+  const cleaned = hint.trim().toLowerCase().replace(/^\./, "");
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function createAbortError(assetId: string, signal: AbortSignal): AssetError {
+  return new AssetError(AssetErrorCode.LoadFailed, `Asset load aborted: ${assetId}`, {
+    cause: signal.reason,
+    detail: { assetId, aborted: true },
+  });
 }
 
 export interface ResolverAssetLoaderOptions {
@@ -52,10 +100,15 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
     assetId: string,
     context?: AssetLoadContext,
   ): Promise<LoadedAsset> {
-    let url: string;
+    if (context?.signal?.aborted) {
+      throw createAbortError(assetId, context.signal);
+    }
+
+    let resolved: string | URL | ResolvedAssetHandle;
     try {
-      const resolved = await resolver.resolve(assetId);
-      url = typeof resolved === "string" ? resolved : resolved.href;
+      resolved = context
+        ? await resolver.resolve(assetId, context)
+        : await resolver.resolve(assetId);
     } catch (cause) {
       throw new AssetError(
         AssetErrorCode.ResolveFailed,
@@ -64,10 +117,33 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
       );
     }
 
-    // Blob URLs (`loadFiles`) and extension-less endpoints have no format in
-    // the URL; the asset id carries it, so ask both before rejecting.
-    const ext = assetFormatHint(url, assetId);
+    const url = resolvedAssetUrl(resolved);
+    const explicitHint = isResolvedAssetHandle(resolved)
+      ? normalizeFormatHint(resolved.formatHint)
+      : null;
+
+    let released = false;
+    const releaseOnce = (): void => {
+      if (released) return;
+      released = true;
+      if (isResolvedAssetHandle(resolved)) {
+        try {
+          resolved.release?.();
+        } catch {
+          // lease release is best-effort
+        }
+      }
+    };
+
+    if (context?.signal?.aborted) {
+      releaseOnce();
+      throw createAbortError(assetId, context.signal);
+    }
+
+    // Explicit handle hint wins; otherwise check URL first, then asset id.
+    const ext = explicitHint ?? assetFormatHint(url, assetId);
     if (ext !== "glb" && ext !== "gltf") {
+      releaseOnce();
       throw new AssetError(
         AssetErrorCode.UnsupportedFormat,
         `Unsupported asset format: ${ext ?? "(none)"} for ${describeAsset(assetId, url)}`,
@@ -86,6 +162,7 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
       if (credentials !== undefined) gltfLoader.setWithCredentials?.(credentials);
       sceneData = await loadGltfScene(gltfLoader, url, context?.onProgress);
     } catch (cause) {
+      releaseOnce();
       const hint = decoderHint(cause);
       throw new AssetError(
         AssetErrorCode.LoadFailed,
@@ -102,19 +179,60 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
       isObject3D?: boolean;
       dispose?: () => void;
     };
+
+    if (context?.signal?.aborted) {
+      try {
+        disposeAssetScene(root);
+      } finally {
+        releaseOnce();
+      }
+      throw createAbortError(assetId, context.signal);
+    }
+
+    let variants: Awaited<ReturnType<typeof collectMaterialVariants>>;
+    try {
+      // KHR_materials_variants is not parsed by three; read it off the glTF JSON.
+      // A host-replaced `loadGltfScene` may not hand back a parser at all.
+      variants = await collectMaterialVariants(sceneData);
+    } catch (cause) {
+      try {
+        disposeAssetScene(root);
+      } finally {
+        releaseOnce();
+      }
+      throw new AssetError(
+        AssetErrorCode.LoadFailed,
+        `Failed to load asset: ${describeAsset(assetId, url)}`,
+        {
+          cause,
+          detail: { assetId, url },
+        },
+      );
+    }
+
+    if (context?.signal?.aborted) {
+      try {
+        disposeAssetScene(root, variants ?? undefined);
+      } finally {
+        releaseOnce();
+      }
+      throw createAbortError(assetId, context.signal);
+    }
+
     const asset: LoadedAsset = {
       scene: root,
       dispose: () => {
-        disposeAssetScene(root, asset.variants);
+        try {
+          disposeAssetScene(root, asset.variants);
+        } finally {
+          releaseOnce();
+        }
       },
     };
     // Forward clips: the resolver path is the one <scene-editor src> uses.
     if (sceneData.animations && sceneData.animations.length > 0) {
       asset.animations = sceneData.animations;
     }
-    // KHR_materials_variants is not parsed by three; read it off the glTF JSON.
-    // A host-replaced `loadGltfScene` may not hand back a parser at all.
-    const variants = await collectMaterialVariants(sceneData);
     if (variants) asset.variants = variants;
     return asset;
   };
