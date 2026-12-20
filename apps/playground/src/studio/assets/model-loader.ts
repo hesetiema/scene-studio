@@ -4,12 +4,19 @@
   createFileBundleUrl,
   createUniversalAssetLoader,
   inspectModel,
+  isResolvedAssetHandle,
+  resolvedAssetUrl,
+  type AssetResolver,
   type FileBundle,
   type SceneDocument,
   type Supported3DFormat,
 } from "@scenio/scene-editor";
 import * as THREE from "three";
 import { createSingleModelDoc, showcaseDoc } from "../bootstrap";
+import {
+  createOpfsAssetResolver,
+  type AssetStorageCoordinator,
+} from "../storage";
 
 type AssetFactoryResult =
   | THREE.Object3D
@@ -74,13 +81,37 @@ export class ModelLoader {
   private readonly universalFallbackLoader;
   private readonly demoAssetLoader;
   private readonly assetCache: AssetCache;
+  private readonly opfsResolver: AssetResolver | null;
+  /** Active lease releases keyed by assetId until `AssetCache` disposes the entry. */
+  private readonly activeLeases = new Map<string, () => void>();
   /** Blob URLs of the last upload; revoked when the next one replaces them. */
   private bundle: FileBundle | null = null;
   private uploadSeq = 0;
 
-  constructor() {
+  constructor(options: { storage?: AssetStorageCoordinator } = {}) {
+    this.opfsResolver = options.storage
+      ? createOpfsAssetResolver({
+          storage: options.storage,
+          resolveRemoteUrl: (assetId) => {
+            const entry = this.registry.get(assetId);
+            return typeof entry === "string" ? entry : assetId;
+          },
+        })
+      : null;
+
     this.universalFallbackLoader = createUniversalAssetLoader({
       resolveUrl: async (assetId) => {
+        if (this.opfsResolver) {
+          const resolved = await this.opfsResolver.resolve(assetId);
+          if (isResolvedAssetHandle(resolved)) {
+            const release = resolved.release;
+            if (release) {
+              this.activeLeases.get(assetId)?.();
+              this.activeLeases.set(assetId, release);
+            }
+          }
+          return resolvedAssetUrl(resolved);
+        }
         const entry = this.registry.get(assetId);
         if (typeof entry === "string") return entry;
         return assetId;
@@ -107,9 +138,31 @@ export class ModelLoader {
         };
       }
 
-      // GLB / glTF / OBJ / STL: the universal loader resolves, normalizes
-      // (center + scale + rest on y = 0) and forwards animation clips.
-      return this.universalFallbackLoader(assetId);
+      // GLB / glTF / OBJ / STL: the universal loader resolves (via OPFS CAS
+      // when available), normalizes and forwards animation clips.
+      try {
+        const loaded = await this.universalFallbackLoader(assetId);
+        const releaseLease = this.activeLeases.get(assetId);
+        if (releaseLease) {
+          this.activeLeases.delete(assetId);
+          const origDispose = loaded.dispose;
+          loaded.dispose = () => {
+            try {
+              origDispose?.();
+            } finally {
+              releaseLease();
+            }
+          };
+        }
+        return loaded;
+      } catch (err) {
+        const releaseLease = this.activeLeases.get(assetId);
+        if (releaseLease) {
+          this.activeLeases.delete(assetId);
+          releaseLease();
+        }
+        throw err;
+      }
     };
 
     this.assetCache = new AssetCache(this.demoAssetLoader);

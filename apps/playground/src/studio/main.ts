@@ -18,6 +18,10 @@ import type { ModeSwitch, StudioMode } from "./ui/mode-switch";
 import { bindHistoryHotkeys, HistoryCoordinator } from "./viewer/history-coordinator";
 import { createViewerStore, type ViewerStore } from "./viewer/viewer-state";
 import { ViewerController } from "./viewer/viewer-controller";
+import {
+  createBrowserAssetStorage,
+  type AssetStorageCoordinator,
+} from "./storage";
 import { defaultMultiDoc, emptyDoc } from "./bootstrap";
 
 declare global {
@@ -31,6 +35,7 @@ declare global {
     __store?: ViewerStore;
     __history?: HistoryCoordinator;
     __mode?: ModeSwitch;
+    __storage?: AssetStorageCoordinator;
     loadCustomModel: (urlOrFile: string | File, name?: string) => Promise<void>;
     loadCustomFiles: (files: File[]) => Promise<void>;
   }
@@ -41,7 +46,11 @@ declare global {
 // UI wiring lives in StudioShell; the viewer store keeps panels declarative.
 // ---------------------------------------------------------------------------
 
-const modelLoader = new ModelLoader();
+const storage = createBrowserAssetStorage();
+// Non-blocking crash-recovery GC sweep for abandoned temp chunks / orphan CAS entries.
+void storage.sweepOrphans().catch(() => {});
+
+const modelLoader = new ModelLoader({ storage });
 const assetCache = modelLoader.getAssetCache();
 
 let runtimeInstance: ThreeRuntime | null = null;
@@ -67,7 +76,11 @@ SceneEditorElement.runtimeFactory = (canvas, options) => {
 // used by the e2e fixtures, and the top-bar switch can flip it at any time.
 const bootParams = new URLSearchParams(location.search);
 const initialMode: StudioMode = bootParams.get("mode") === "editor" ? "editor" : "viewer";
-document.querySelector("scene-editor")?.setAttribute("mode", initialMode);
+const rawEditorEl = document.querySelector("scene-editor");
+rawEditorEl?.setAttribute("mode", initialMode);
+// Studio owns global Ctrl+Z/Y (UnifiedHistoryTimeline) and single-key hotkeys,
+// so hand keyboard ownership explicitly to the host instead of capture-phase racing.
+rawEditorEl?.setAttribute("keyboard-shortcuts", "none");
 document.body.dataset.studioMode = initialMode;
 
 defineSceneEditor();
@@ -87,7 +100,7 @@ const store = createViewerStore();
 const viewer = new ViewerController({ store, el, getRuntime });
 viewer.mount();
 
-/** 撤销/重做覆盖面板设置（valtio 快照）、文档命令（SDK 历史）与相机位姿（宿主栈）。 */
+/** 统一线性事务时间线（A8）：Q2 预览设置 + Q1 视图位姿 + SDK 文档命令。 */
 const history = new HistoryCoordinator(el, store);
 
 // 载入后的自动取景只挪相机、不写文档（`commit: false`），因此不会发 view-change。
@@ -449,8 +462,8 @@ window.__viewer = viewer;
 window.__store = store;
 window.__history = history;
 window.__mode = shell.modeSwitch;
+window.__storage = storage;
 
-// 宿主接管 Ctrl+Z / Ctrl+Y：焦点在视口内时也不会和元素内置的撤销重复执行。
-// 查看态同样接管——视角与观看设置的撤销不改文档；「文档命令只在编辑态可撤」
-// 这条门禁在 HistoryCoordinator 内部判断，所以这里不再传模式开关。
+// 宿主显式拥有快捷键（`<scene-editor keyboard-shortcuts="none">`）：
+// 冒泡阶段监听即可，不再靠 capture 阶段抢事件；文档命令只在编辑态可撤由 HistoryCoordinator 把关。
 bindHistoryHotkeys(history, window);
