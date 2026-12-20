@@ -122,9 +122,9 @@ export class StudioShell {
       el: options.el,
     });
 
-    this.background = new BackgroundPanel({ store: options.store });
-    this.display = new DisplayPanel({ store: options.store });
-    this.lighting = new LightingPanel({ store: options.store });
+    this.background = new BackgroundPanel({ el: options.el });
+    this.display = new DisplayPanel({ el: options.el, store: options.store });
+    this.lighting = new LightingPanel({ el: options.el, store: options.store });
 
     this.material = new MaterialController(options.el, options.getRuntime);
     this.materialPanel = new MaterialPanel({
@@ -198,7 +198,7 @@ export class StudioShell {
     this.materialPanel.refreshHint();
     this.objectPanel.refresh();
     this.variantPanel.refresh();
-    this.background.sync(this.#options.store.state);
+    this.background.sync();
     this.lighting.sync(this.#options.store.state);
     this.display.sync(this.#options.store.state);
     this.cameraPanel.syncTurntable(this.#options.store.state.autoRotate);

@@ -1,20 +1,25 @@
+import type { SceneEditorElement } from "@scenio/scene-editor/element";
+import { readDocumentView, setGridVisible } from "../../viewer/presets";
 import type { DisplayMode, ViewerState, ViewerStore } from "../../viewer/viewer-state";
 import { BasePanel } from "../panel";
 
 export interface DisplayPanelOptions {
+  el: SceneEditorElement;
   store: ViewerStore;
 }
 
 /**
- * Shading tabs, grid/skeleton toggles and the explode preview slider.
- * Every control patches the viewer store; nothing talks to ThreeRuntime directly.
+ * Shading tabs, skeleton/explode/shadow previews (Q2 via ViewerStore) and the
+ * persisted ground grid toggle (Q1 via `el.setViewState()`).
  */
 export class DisplayPanel extends BasePanel {
+  readonly #el: SceneEditorElement;
   readonly #store: ViewerStore;
   #unsubscribe: (() => void) | null = null;
 
   constructor(options: DisplayPanelOptions) {
     super();
+    this.#el = options.el;
     this.#store = options.store;
   }
 
@@ -28,7 +33,7 @@ export class DisplayPanel extends BasePanel {
 
     const grid = document.querySelector<HTMLInputElement>("#toggle-grid");
     if (grid) {
-      this.listen(grid, "change", () => this.#store.patch({ grid: grid.checked }));
+      this.listen(grid, "change", () => setGridVisible(this.#el, grid.checked));
     }
 
     const skeleton = document.querySelector<HTMLInputElement>("#toggle-skeleton");
@@ -59,8 +64,14 @@ export class DisplayPanel extends BasePanel {
       );
     }
 
+    this.listen(this.#el, "view-change", () => this.syncGrid());
     this.#unsubscribe = this.#store.subscribe((next) => this.sync(next));
     this.sync(this.#store.state);
+  }
+
+  syncGrid(): void {
+    const grid = document.querySelector<HTMLInputElement>("#toggle-grid");
+    if (grid) grid.checked = readDocumentView(this.#el)?.environment.gridVisible ?? true;
   }
 
   sync(state: ViewerState): void {
@@ -68,14 +79,15 @@ export class DisplayPanel extends BasePanel {
       tab.classList.toggle("active", tab.dataset.mode === state.display);
     });
 
-    const grid = document.querySelector<HTMLInputElement>("#toggle-grid");
-    if (grid) grid.checked = state.grid;
+    this.syncGrid();
 
     const skeleton = document.querySelector<HTMLInputElement>("#toggle-skeleton");
     if (skeleton) skeleton.checked = state.skeleton;
 
     const slider = document.querySelector<HTMLInputElement>("#explode-slider");
-    if (slider && document.activeElement !== slider) slider.value = String(Math.round(state.explode * 100));
+    if (slider && document.activeElement !== slider) {
+      slider.value = String(Math.round(state.explode * 100));
+    }
     const label = document.querySelector<HTMLElement>("#explode-val");
     if (label) label.textContent = `${Math.round(state.explode * 100)}%`;
 

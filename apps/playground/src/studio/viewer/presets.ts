@@ -25,6 +25,34 @@ export function readDocumentView(el: SceneEditorElement): ViewState | null {
   }
 }
 
+/** Authoritative persisted view from the document (unscaled by preview light tuning). */
+export function readPersistedView(el: SceneEditorElement): ViewState | null {
+  try {
+    return el.getDocument().view;
+  } catch {
+    return readDocumentView(el);
+  }
+}
+
+/** Match a document's `view.lights` back to a named preset, or `null` if customized. */
+export function detectLightingPreset(
+  lights: ViewState["lights"] | undefined,
+): LightingPresetId | null {
+  if (!lights) return null;
+  for (const [id, preset] of Object.entries(LIGHTING_PRESETS) as Array<
+    [LightingPresetId, LightingPreset]
+  >) {
+    const ambientMatch =
+      lights.ambient.color.toLowerCase() === preset.ambient.color.toLowerCase() &&
+      Math.abs(lights.ambient.intensity - preset.ambient.intensity) < 1e-3;
+    const dirMatch =
+      lights.directional.color.toLowerCase() === preset.directional.color.toLowerCase() &&
+      Math.abs(lights.directional.intensity - preset.directional.intensity) < 1e-3;
+    if (ambientMatch && dirMatch) return id;
+  }
+  return null;
+}
+
 /**
  * Preset application helpers. Every persisted change goes through
  * `setViewState()`, so the document stays the single source of truth (D22)

@@ -5,16 +5,17 @@ import type {
 } from "@scenio/scene-editor";
 
 /**
- * Single viewer state (reference: three-gltf-viewer's `Viewer#state`).
+ * Pure Q2 presentation + Q4 transient playback state for the Studio host (A8).
  *
- * Panels never touch the runtime directly for view concerns — they patch this
- * store, and `ViewerController` translates a changed slice into exactly one
- * `update*()` call. Document-owned values (background, grid, lights) still go
- * back through `SceneEditorElement.setViewState()` so they persist (D22).
+ * Q1 persisted document fields (`background`, `grid`, `iblIntensity`, `lighting`,
+ * `camera`) are NOT mirrored here — the `SceneDocument` inside `<scene-editor>`
+ * is their single source of truth, and panels read/write them directly through
+ * `el.getViewState()` / `el.setViewState()` (`presets.ts`).
  *
- * The state itself is a valtio proxy (vanilla API): mutations are live, while
- * `snapshot()` gives the immutable copies that make up the undo stack. Coalescing
- * keeps one slider drag as one history entry.
+ * Undo/redo is no longer duplicated inside this store either: mutations emit a
+ * `ViewerMutationMeta` tag so {@link HistoryCoordinator}'s single
+ * `UnifiedHistoryTimeline` records reversible Q2 changes in exact order alongside
+ * document commands and view changes.
  */
 
 /** SDK's `display-mode` ids, re-exported so panels keep one spelling. */
@@ -30,22 +31,18 @@ export interface AnimationSelection {
 }
 
 export interface ViewerState {
+  // --- Q2 Presentation State (preview-only, never persisted to document) ----
   display: DisplayMode;
   /** Component explode factor (0..1) — a preview, applied via `setExplode`. */
   explode: number;
   skeleton: boolean;
-  grid: boolean;
-  background: string;
-  /** IBL 环境光照强度倍率（0 = 关闭，只用灯光），持久化到 `view.environment`。 */
-  iblIntensity: number;
-  lighting: LightingPresetId;
-  /** 环境光强度倍率，1 = 预设原值（UI 显示为百分比）。 */
+  /** 环境光强度倍率，1 = 文档灯光原值（UI 显示为百分比）。 */
   ambientScale: number;
-  /** 主光强度倍率，1 = 预设原值。 */
+  /** 主光强度倍率，1 = 文档灯光原值。 */
   directionalScale: number;
-  /** 环境光颜色覆盖；null 表示跟随灯光预设。 */
+  /** 环境光颜色覆盖；null 表示跟随文档灯光颜色。 */
   ambientColor: string | null;
-  /** 主光颜色覆盖；null 表示跟随灯光预设。 */
+  /** 主光颜色覆盖；null 表示跟随文档灯光颜色。 */
   directionalColor: string | null;
   /** 主光跟随观察视角（相当于头灯），只影响观看。 */
   followCamera: boolean;
@@ -55,6 +52,8 @@ export interface ViewerState {
   shadowIntensity: number;
   /** 接触阴影柔和度 0..1。 */
   shadowSoftness: number;
+
+  // --- Q4 Transient Playback State (never persisted, excluded from undo) ----
   autoRotate: boolean;
   animation: AnimationSelection;
 }
@@ -63,14 +62,27 @@ export type ViewerStatePatch = Omit<Partial<ViewerState>, "animation"> & {
   animation?: Partial<AnimationSelection>;
 };
 
+export type ViewerMutationSource = "patch" | "history" | "reset";
+
+export interface ViewerMutationMeta {
+  readonly source: ViewerMutationSource;
+  /** Keys explicitly changed by this update (used as history merge keys). */
+  readonly keys: readonly string[];
+}
+
+export type ViewerStoreListener = (
+  next: ViewerState,
+  prev: ViewerState,
+  meta: ViewerMutationMeta,
+) => void;
+
+/** Q4 transient playback keys excluded from undo history. */
+export const TRANSIENT_VIEWER_KEYS: ReadonlySet<string> = new Set(["animation", "autoRotate"]);
+
 export const DEFAULT_VIEWER_STATE: ViewerState = {
   display: "studio",
   explode: 0,
   skeleton: false,
-  grid: true,
-  background: "#0c0e12",
-  iblIntensity: 1,
-  lighting: "studio",
   ambientScale: 1,
   directionalScale: 1,
   ambientColor: null,
@@ -87,30 +99,13 @@ export const DEFAULT_VIEWER_STATE: ViewerState = {
 
 export interface ViewerStore {
   readonly state: ViewerState;
-  /** Merge a patch; nested `animation` is merged, everything else replaced. */
+  /** Merge a Q2/Q4 patch (recorded on the unified history timeline for non-transient keys). */
   patch(patch: ViewerStatePatch): void;
-  /** Replace document-owned slices after a load (keeps transient UI choices). */
-  syncFromDocument(partial: ViewerStatePatch): void;
-  subscribe(listener: (next: ViewerState, prev: ViewerState) => void): () => void;
-
-  /** 最近一次进入历史的改动时间，用于和文档命令比先后。 */
-  readonly lastChangeAt: number;
-  readonly canUndo: boolean;
-  readonly canRedo: boolean;
-  undo(): boolean;
-  redo(): boolean;
-}
-
-const HISTORY_LIMIT = 100;
-/** 同一组控件的连续输入（例如拖滑块）合并成一步。 */
-const MERGE_WINDOW_MS = 400;
-/** 播放/自动环绕是瞬时状态，不参与撤销。 */
-const TRANSIENT_KEYS: ReadonlySet<string> = new Set(["animation", "autoRotate"]);
-
-interface HistoryEntry {
-  state: ViewerState;
-  /** 这次改动发生的时间，用于和文档命令比先后。 */
-  at: number;
+  /** Restore a full snapshot during undo/redo without recording a new history entry. */
+  applyFromHistory(target: ViewerState): void;
+  /** Reset load-scoped Q2/Q4 fields (`explode`, `animation`) when a new document loads. */
+  resetOnDocumentLoad(partial: ViewerStatePatch): void;
+  subscribe(listener: ViewerStoreListener): () => void;
 }
 
 export function createViewerStore(initial: ViewerState = DEFAULT_VIEWER_STATE): ViewerStore {
@@ -120,108 +115,40 @@ export function createViewerStore(initial: ViewerState = DEFAULT_VIEWER_STATE): 
   });
 
   const read = (): ViewerState => snapshot(state) as ViewerState;
+  const listeners = new Set<ViewerStoreListener>();
 
-  let entries: HistoryEntry[] = [{ state: read(), at: 0 }];
-  let index = 0;
-  let lastChangeAt = 0;
-  let lastRecordAt = 0;
-  let lastRecordKey = "";
-  const listeners = new Set<(next: ViewerState, prev: ViewerState) => void>();
-
-  const emit = (prev: ViewerState): void => {
+  const emit = (prev: ViewerState, meta: ViewerMutationMeta): void => {
     const next = read();
-    for (const listener of listeners) listener(next, prev);
+    for (const listener of listeners) listener(next, prev, meta);
   };
 
-  const apply = (from: ViewerState): void => {
-    Object.assign(state, from);
-    state.animation = { ...from.animation };
-  };
-
-  const resetMerge = (): void => {
-    lastRecordAt = 0;
-    lastRecordKey = "";
-  };
-
-  const record = (next: ViewerState, keys: readonly string[]): void => {
-    const historyKeys = keys.filter((key) => !TRANSIENT_KEYS.has(key));
-    if (historyKeys.length === 0) return;
-
-    const now = performance.now();
-    const key = historyKeys.join(",");
-    const merging = now - lastRecordAt < MERGE_WINDOW_MS && key === lastRecordKey && index > 0;
-
-    if (merging) {
-      entries[index] = { state: next, at: now };
-    } else {
-      entries = entries.slice(0, index + 1);
-      entries.push({ state: next, at: now });
-      if (entries.length > HISTORY_LIMIT) entries.shift();
-      index = entries.length - 1;
-    }
-
-    lastRecordAt = now;
-    lastRecordKey = key;
-    lastChangeAt = now;
+  const assignPatch = (patch: ViewerStatePatch): void => {
+    const { animation, ...rest } = patch;
+    Object.assign(state, rest);
+    if (animation) state.animation = { ...state.animation, ...animation };
   };
 
   return {
     get state(): ViewerState {
       return read();
     },
-    get lastChangeAt(): number {
-      return lastChangeAt;
-    },
-    get canUndo(): boolean {
-      return index > 0;
-    },
-    get canRedo(): boolean {
-      return index < entries.length - 1;
-    },
     patch(patch: ViewerStatePatch): void {
       const prev = read();
-      const { animation, ...rest } = patch;
-      Object.assign(state, rest);
-      if (animation) state.animation = { ...state.animation, ...animation };
-
-      record(read(), Object.keys(patch));
-      emit(prev);
+      assignPatch(patch);
+      emit(prev, { source: "patch", keys: Object.keys(patch) });
     },
-    syncFromDocument(partial: ViewerStatePatch): void {
+    applyFromHistory(target: ViewerState): void {
       const prev = read();
-      const { animation, ...rest } = partial;
-      Object.assign(state, rest);
-      if (animation) state.animation = { ...state.animation, ...animation };
-
-      // 换文档 = 新的撤销基线：历史回到「当前状态」这一点。
-      entries = [{ state: read(), at: 0 }];
-      index = 0;
-      lastChangeAt = 0;
-      resetMerge();
-      emit(prev);
+      Object.assign(state, target);
+      state.animation = { ...target.animation };
+      emit(prev, { source: "history", keys: Object.keys(target) });
     },
-    undo(): boolean {
-      if (index <= 0) return false;
+    resetOnDocumentLoad(partial: ViewerStatePatch): void {
       const prev = read();
-      index -= 1;
-      apply((entries[index] as HistoryEntry).state);
-      resetMerge();
-      // 现在栈顶那一笔改动的时间：下一轮撤销据此和文档命令比先后。
-      lastChangeAt = (entries[index] as HistoryEntry).at;
-      emit(prev);
-      return true;
+      assignPatch(partial);
+      emit(prev, { source: "reset", keys: Object.keys(partial) });
     },
-    redo(): boolean {
-      if (index >= entries.length - 1) return false;
-      const prev = read();
-      index += 1;
-      apply((entries[index] as HistoryEntry).state);
-      resetMerge();
-      lastChangeAt = (entries[index] as HistoryEntry).at;
-      emit(prev);
-      return true;
-    },
-    subscribe(listener): () => void {
+    subscribe(listener: ViewerStoreListener): () => void {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);

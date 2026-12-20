@@ -1,27 +1,36 @@
+import type { SceneEditorElement } from "@scenio/scene-editor/element";
 import type {
   LightingPresetId,
   ToneMappingId,
   ViewerState,
   ViewerStore,
 } from "../../viewer/viewer-state";
-import { LIGHTING_PRESETS } from "../../viewer/presets";
+import {
+  LIGHTING_PRESETS,
+  applyIblIntensity,
+  applyLightingPreset,
+  detectLightingPreset,
+  readPersistedView,
+} from "../../viewer/presets";
 import { BasePanel } from "../panel";
 
 export interface LightingPanelOptions {
+  el: SceneEditorElement;
   store: ViewerStore;
 }
 
 /**
- * 灯光：环境预设 + 环境光/主光的强度与颜色 + 曝光、色调映射。
- * 强度与颜色是叠加在预设之上的预览参数；换预设时一并复位。
- * 背景色属于 `BackgroundPanel`，材质属于 `MaterialPanel`。
+ * 灯光：Q1 文档字段（预设、IBL 强度）直接读写 `<scene-editor>` 的 `view`，
+ * Q2 预览覆盖（强度倍率、颜色覆盖、头灯跟随、曝光、色调映射）归属 `ViewerStore`（A8）。
  */
 export class LightingPanel extends BasePanel {
+  readonly #el: SceneEditorElement;
   readonly #store: ViewerStore;
   #unsubscribe: (() => void) | null = null;
 
   constructor(options: LightingPanelOptions) {
     super();
+    this.#el = options.el;
     this.#store = options.store;
   }
 
@@ -30,8 +39,8 @@ export class LightingPanel extends BasePanel {
       this.listen(button, "click", () => {
         const preset = button.dataset.light as LightingPresetId | undefined;
         if (!preset) return;
+        applyLightingPreset(this.#el, preset);
         this.#store.patch({
-          lighting: preset,
           ambientScale: 1,
           directionalScale: 1,
           ambientColor: null,
@@ -41,7 +50,7 @@ export class LightingPanel extends BasePanel {
     });
 
     this.#bindScale("#ibl-scale", "#ibl-scale-val", (value) =>
-      this.#store.patch({ iblIntensity: value / 100 }),
+      applyIblIntensity(this.#el, value / 100),
     );
     this.#bindScale("#ambient-scale", "#ambient-scale-val", (value) =>
       this.#store.patch({ ambientScale: value / 100 }),
@@ -85,27 +94,37 @@ export class LightingPanel extends BasePanel {
       });
     }
 
+    this.listen(this.#el, "view-change", () => this.sync(this.#store.state));
     this.#unsubscribe = this.#store.subscribe((next) => this.sync(next));
     this.sync(this.#store.state);
   }
 
   sync(state: ViewerState): void {
+    const docView = readPersistedView(this.#el);
+    const activePreset = detectLightingPreset(docView?.lights);
+    const baseLights = docView?.lights ?? LIGHTING_PRESETS.studio;
+    const iblIntensity = docView?.environment.iblIntensity ?? 1;
+
     document.querySelectorAll<HTMLElement>(".light-preset-btn").forEach((button) => {
-      button.classList.toggle("active", button.dataset.light === state.lighting);
+      button.classList.toggle("active", button.dataset.light === activePreset);
     });
 
-    const preset = LIGHTING_PRESETS[state.lighting];
-
     const iblScale = document.querySelector<HTMLInputElement>("#ibl-scale");
-    if (iblScale) iblScale.value = String(Math.round(state.iblIntensity * 100));
-    this.syncText("#ibl-scale-val", `${Math.round(state.iblIntensity * 100)}%`);
+    if (iblScale && document.activeElement !== iblScale) {
+      iblScale.value = String(Math.round(iblIntensity * 100));
+    }
+    this.syncText("#ibl-scale-val", `${Math.round(iblIntensity * 100)}%`);
 
     const ambientScale = document.querySelector<HTMLInputElement>("#ambient-scale");
-    if (ambientScale) ambientScale.value = String(Math.round(state.ambientScale * 100));
+    if (ambientScale && document.activeElement !== ambientScale) {
+      ambientScale.value = String(Math.round(state.ambientScale * 100));
+    }
     this.syncText("#ambient-scale-val", `${Math.round(state.ambientScale * 100)}%`);
 
     const directionalScale = document.querySelector<HTMLInputElement>("#directional-scale");
-    if (directionalScale) directionalScale.value = String(Math.round(state.directionalScale * 100));
+    if (directionalScale && document.activeElement !== directionalScale) {
+      directionalScale.value = String(Math.round(state.directionalScale * 100));
+    }
     this.syncText("#directional-scale-val", `${Math.round(state.directionalScale * 100)}%`);
 
     const exposure = document.querySelector<HTMLInputElement>("#exposure-slider");
@@ -114,14 +133,18 @@ export class LightingPanel extends BasePanel {
     }
     this.syncText("#exposure-val", state.exposure.toFixed(2));
 
-    const ambientColorValue = state.ambientColor ?? preset.ambient.color;
+    const ambientColorValue = state.ambientColor ?? baseLights.ambient.color;
     const ambientColor = document.querySelector<HTMLInputElement>("#ambient-color");
-    if (ambientColor) ambientColor.value = ambientColorValue;
+    if (ambientColor && document.activeElement !== ambientColor) {
+      ambientColor.value = ambientColorValue;
+    }
     this.syncText("#ambient-color-hex", ambientColorValue.toUpperCase());
 
-    const directionalColorValue = state.directionalColor ?? preset.directional.color;
+    const directionalColorValue = state.directionalColor ?? baseLights.directional.color;
     const directionalColor = document.querySelector<HTMLInputElement>("#directional-color");
-    if (directionalColor) directionalColor.value = directionalColorValue;
+    if (directionalColor && document.activeElement !== directionalColor) {
+      directionalColor.value = directionalColorValue;
+    }
     this.syncText("#directional-color-hex", directionalColorValue.toUpperCase());
 
     const follow = document.querySelector<HTMLInputElement>("#follow-camera");

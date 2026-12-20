@@ -1,16 +1,8 @@
 import * as THREE from "three";
 import type { AnimationClipInfo, ThreeRuntime } from "@scenio/scene-editor/three";
 import type { SceneEditorElement } from "@scenio/scene-editor/element";
-import {
-  DEFAULT_BACKDROP,
-  LIGHTING_PRESETS,
-  applyBackdrop,
-  applyIblIntensity,
-  applyLightingPreset,
-  readDocumentView,
-  setGridVisible,
-} from "./presets";
-import type { ToneMappingId, ViewerState, ViewerStore } from "./viewer-state";
+import { LIGHTING_PRESETS, readPersistedView } from "./presets";
+import type { ViewerState, ViewerStore } from "./viewer-state";
 
 /** Turntable speed, expressed the way the SDK's `setAutoRotate` wants it. */
 const TURNTABLE_DEGREES_PER_SECOND = 26;
@@ -22,10 +14,12 @@ export interface ViewerControllerOptions {
 }
 
 /**
- * Translates viewer state → engine calls (reference: `Viewer#update*`).
+ * Translates Q2 presentation + Q4 playback state → engine calls.
  *
- * One state change maps to exactly one update path; panels stay declarative and
- * never reach into ThreeRuntime themselves.
+ * Q1 persisted document view properties (`background`, `grid`, `iblIntensity`,
+ * `lights` preset) are owned directly by `<scene-editor>` (`el.setViewState()`),
+ * so this controller only projects presentation overlays and never mirrors or
+ * double-writes document view fields.
  */
 export class ViewerController {
   readonly #store: ViewerStore;
@@ -45,26 +39,24 @@ export class ViewerController {
   mount(): void {
     if (this.#unsubscribe) return;
     this.#unsubscribe = this.#store.subscribe((next, prev) => this.#handle(next, prev));
+    this.#el.addEventListener("view-change", this.#onDocumentViewChange);
     this.#applyRenderSettings(this.#store.state);
   }
 
   destroy(): void {
     this.#unsubscribe?.();
     this.#unsubscribe = null;
+    this.#el.removeEventListener("view-change", this.#onDocumentViewChange);
     this.#stopLightFollow();
     this.#clearSkeleton();
   }
 
-  /** Refresh document-owned slices after `loadDocument()` and re-apply previews. */
+  /** Reset load-scoped Q2/Q4 fields after `loadDocument()` and re-apply active previews. */
   syncFromDocument(): void {
-    const view = readDocumentView(this.#el);
     const clips = this.animations;
     const first = clips[0];
 
-    this.#store.syncFromDocument({
-      background: view?.environment.background ?? DEFAULT_BACKDROP,
-      grid: view?.environment.gridVisible ?? true,
-      iblIntensity: view?.environment.iblIntensity ?? 1,
+    this.#store.resetOnDocumentLoad({
       // Fresh content, fresh baseline: explode always restarts at 0 on load.
       explode: 0,
       animation: first
@@ -117,8 +109,15 @@ export class ViewerController {
   }
 
   // -------------------------------------------------------------------------
-  // update* (state → engine)
+  // update* (Q2/Q4 state → engine)
   // -------------------------------------------------------------------------
+
+  readonly #onDocumentViewChange = (): void => {
+    const state = this.#store.state;
+    if (hasLightTuningOverride(state)) {
+      this.#applyLightTuning(state);
+    }
+  };
 
   #handle(next: ViewerState, prev: ViewerState): void {
     // Shading + explode are SDK rigs (`setDisplayMode` / `setExplode`): the
@@ -131,15 +130,7 @@ export class ViewerController {
     }
     if (next.skeleton !== prev.skeleton) this.#applySkeleton(next.skeleton);
 
-    if (next.background !== prev.background) applyBackdrop(this.#el, next.background);
-    if (next.grid !== prev.grid) setGridVisible(this.#el, next.grid);
-    if (next.iblIntensity !== prev.iblIntensity) {
-      applyIblIntensity(this.#el, next.iblIntensity);
-    }
-    if (next.lighting !== prev.lighting) applyLightingPreset(this.#el, next.lighting);
-
     if (
-      next.lighting !== prev.lighting ||
       next.ambientScale !== prev.ambientScale ||
       next.directionalScale !== prev.directionalScale ||
       next.ambientColor !== prev.ambientColor ||
@@ -173,18 +164,10 @@ export class ViewerController {
   }
 
   #applyRenderSettings(state: ViewerState): void {
-    // Contract path, not a renderer mutation: the SDK owns the transfer
-    // function and the relink; exposure/tone mapping stay preview state.
     this.#getRuntime()?.setToneMapping(state.toneMapping);
     this.#getRuntime()?.setExposure(state.exposure);
   }
 
-  /**
-   * Contact shadow is the SDK contact-shadow attribute pair: presentation only,
-   * never written to the document, re-asserted by the element after every load.
-   * At 0 the attributes are *removed* rather than set to "0", so a host that
-   * never touches the slider keeps the pre-0.7 look (and pays no shadow pass).
-   */
   #applyShadow(state: ViewerState): void {
     const el = this.#el;
     if (state.shadowIntensity <= 0) {
@@ -197,25 +180,26 @@ export class ViewerController {
   }
 
   /**
-   * 环境光/主光的强度倍率与颜色覆盖：只写运行时视图，不改文档，
-   * 所以调参数不会把场景标脏（与曝光、色调映射一致）。
+   * 环境光/主光的强度倍率与颜色覆盖：基准值直接读 Q1 持久化文档的 `view.lights`，
+   * 只写运行时视图（`rt.applyViewState`），不改文档、不标脏、不复合倍乘。
    */
   #applyLightTuning(state: ViewerState): void {
     const rt = this.#getRuntime();
     if (!rt) return;
 
-    const preset = LIGHTING_PRESETS[state.lighting];
+    const baseLights = readPersistedView(this.#el)?.lights ?? LIGHTING_PRESETS.studio;
     rt.applyViewState({
       ...rt.getViewState(),
       lights: {
+        ...baseLights,
         ambient: {
-          color: state.ambientColor ?? preset.ambient.color,
-          intensity: preset.ambient.intensity * state.ambientScale,
+          color: state.ambientColor ?? baseLights.ambient.color,
+          intensity: baseLights.ambient.intensity * state.ambientScale,
         },
         directional: {
-          color: state.directionalColor ?? preset.directional.color,
-          intensity: preset.directional.intensity * state.directionalScale,
-          position: [...preset.directional.position],
+          color: state.directionalColor ?? baseLights.directional.color,
+          intensity: baseLights.directional.intensity * state.directionalScale,
+          position: [...baseLights.directional.position],
         },
       },
     });
@@ -257,8 +241,6 @@ export class ViewerController {
   }
 
   #applyTurntable(active: boolean): void {
-    // SDK turntable: rig-level and presentational — a spin never dirties the
-    // document, pauses under a drag, and respects reduced-motion.
     this.#getRuntime()?.setAutoRotate({
       enabled: active,
       degreesPerSecond: TURNTABLE_DEGREES_PER_SECOND,
@@ -334,6 +316,15 @@ export class ViewerController {
     }
     this.#skeleton = [];
   }
+}
+
+function hasLightTuningOverride(state: ViewerState): boolean {
+  return (
+    state.ambientScale !== 1 ||
+    state.directionalScale !== 1 ||
+    state.ambientColor !== null ||
+    state.directionalColor !== null
+  );
 }
 
 function findDirectionalLight(scene: THREE.Scene): THREE.DirectionalLight | null {
