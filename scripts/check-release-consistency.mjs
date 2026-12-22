@@ -7,8 +7,8 @@
  * silently drift. This script fails CI on drift instead of relying on review.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -94,6 +94,35 @@ if (!api.includes(`Version: \`${version}\``)) {
   fail(`packages/scene-editor/API.md must declare Version: \`${version}\``);
 }
 
+// Every symbol re-exported from the three entry files must be documented in
+// API.md. The entries use explicit `export { ... } from` lists (no star
+// re-exports), so scanning those lists enumerates the whole public surface.
+const exportedNames = new Set();
+for (const entry of [
+  "packages/scene-editor/src/index.ts",
+  "packages/scene-editor/src/element-entry.ts",
+  "packages/scene-editor/src/three-entry.ts",
+]) {
+  const source = read(entry);
+  for (const match of source.matchAll(/export\s+(?:type\s+)?\{([\s\S]*?)\}\s+from/g)) {
+    for (let item of match[1].split(",")) {
+      item = item.trim();
+      if (!item) continue;
+      item = item.replace(/^type\s+/, "");
+      const alias = item.split(/\s+as\s+/);
+      exportedNames.add((alias[1] ?? alias[0]).trim());
+    }
+  }
+}
+const apiMissing = [...exportedNames].filter((name) => {
+  if (name === "default") return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return !new RegExp(`\\b${escaped}\\b`).test(api);
+});
+if (apiMissing.length > 0) {
+  fail(`packages/scene-editor/API.md is missing exported symbols: ${apiMissing.join(", ")}`);
+}
+
 const packageReadme = read("packages/scene-editor/README.md");
 if (!packageReadme.includes(`**Status:** \`${version}\``)) {
   fail(`packages/scene-editor/README.md must declare **Status:** \`${version}\``);
@@ -121,6 +150,35 @@ if (!/^## License$/m.test(rootReadme)) {
 }
 if (/not yet published to npm/i.test(rootReadme)) {
   fail("README.md still says the package is not published to npm");
+}
+
+// --- AI/IDE package metadata & doc hygiene --------------------------------
+for (const asset of ["llms.txt", "custom-elements.json"]) {
+  if (!existsSync(resolve(root, "packages/scene-editor", asset))) {
+    fail(`packages/scene-editor/${asset} is missing`);
+  }
+  if (!Array.isArray(pkg.files) || !pkg.files.includes(asset)) {
+    fail(`packages/scene-editor/package.json files[] must include "${asset}"`);
+  }
+}
+
+function walkMarkdown(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist" || entry.name === ".workbuddy") {
+      continue;
+    }
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkMarkdown(full, out);
+    else if (entry.name.endsWith(".md")) out.push(full);
+  }
+  return out;
+}
+
+for (const mdFile of walkMarkdown(root)) {
+  const content = readFileSync(mdFile, "utf8");
+  if (/file:\/\/\/[a-zA-Z]:\//.test(content)) {
+    fail(`${relative(root, mdFile).replace(/\\/g, "/")} contains a machine-local file:/// link`);
+  }
 }
 
 if (errors.length > 0) {
