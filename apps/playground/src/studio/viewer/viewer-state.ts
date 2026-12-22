@@ -1,4 +1,3 @@
-import { proxy, snapshot } from "valtio/vanilla";
 import type {
   DisplayModeId,
   LightingPresetId as SdkLightingPresetId,
@@ -109,12 +108,16 @@ export interface ViewerStore {
 }
 
 export function createViewerStore(initial: ViewerState = DEFAULT_VIEWER_STATE): ViewerStore {
-  const state = proxy<ViewerState>({
+  const state: ViewerState = {
     ...initial,
     animation: { ...initial.animation },
-  });
+  };
 
-  const read = (): ViewerState => snapshot(state) as ViewerState;
+  const read = (): ViewerState =>
+    Object.freeze({
+      ...state,
+      animation: Object.freeze({ ...state.animation }),
+    });
   const listeners = new Set<ViewerStoreListener>();
 
   const emit = (prev: ViewerState, meta: ViewerMutationMeta): void => {

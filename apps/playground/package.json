@@ -18,8 +18,5 @@
     "typescript": "^5.9.3",
     "vite": "^8.3.4",
     "vitest": "^5.0.4"
-  },
-  "dependencies": {
-    "valtio": "^2.3.2"
   }
 }

@@ -215,23 +215,29 @@ export class ViewerController {
   }
 
   /** 主光贴在相机位置上，方向指向观察目标 —— 相当于「头灯」。事件驱动，静止时不空转。 */
-  readonly #onLightFollowCamera = (): void => {
+  #syncHeadlight(requestSyncRender: boolean): void {
     const rt = this.#getRuntime();
     if (!rt) return;
     const light = findDirectionalLight(rt.scene);
     if (!light || light.position.equals(rt.camera.position)) return;
     light.position.copy(rt.camera.position);
-    const [tx, ty, tz] = rt.getViewState().camera.target;
-    light.target.position.set(tx, ty, tz);
+    const orbit = this.#el.getCameraTarget();
+    if (orbit) {
+      light.target.position.set(orbit[0], orbit[1], orbit[2]);
+    }
     light.target.updateMatrixWorld();
-    rt.render();
+    if (requestSyncRender) rt.render();
+  }
+
+  readonly #onLightFollowCamera = (): void => {
+    this.#syncHeadlight(false);
   };
 
   #startLightFollow(): void {
     if (this.#lightFollowActive) return;
     this.#lightFollowActive = true;
     this.#el.addEventListener("camera-change", this.#onLightFollowCamera);
-    this.#onLightFollowCamera();
+    this.#syncHeadlight(true);
   }
 
   #stopLightFollow(): void {

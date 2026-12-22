@@ -93,6 +93,8 @@ export default defineConfig(({ mode }) => {
         "three/examples/jsm/loaders/KTX2Loader.js",
         "three/examples/jsm/loaders/OBJLoader.js",
         "three/examples/jsm/loaders/STLLoader.js",
+        "three/examples/jsm/loaders/HDRLoader.js",
+        "three/examples/jsm/loaders/EXRLoader.js",
         "three/examples/jsm/libs/meshopt_decoder.module.js",
         "three/examples/jsm/controls/OrbitControls.js",
         "three/examples/jsm/controls/TransformControls.js",
