@@ -8,6 +8,29 @@ This repo tracks `0.9.0`. Run `npm view @scenio/scene-editor dist-tags` to see w
 
 **Docs:** English (this page) · [简体中文](README.zh-CN.md) · [Architecture & benchmarks](docs/ARCHITECTURE.md) · [Package quick start](packages/scene-editor/README.md) · [API reference](packages/scene-editor/API.md)
 
+## Why `@scenio/scene-editor`
+
+| Option | Best for | Trade-off vs `@scenio/scene-editor` |
+|---|---|---|
+| **`<model-viewer>`** | Standalone single-model showcase | Viewer-only: no scene document, no hierarchy, no gizmo/undo/redo, no host save/conflict contract |
+| **React Three Fiber / TresJS** | Creative 3D sites & custom shaders | Framework-coupled; you build document schema, undo merging, multi-select gizmos, export, and conflict handling from scratch |
+| **Three.js Editor / PlayCanvas** | Standalone authoring apps | Heavy full-app UI coupled to its own chrome; not designed as a zero-CSS embeddable Web Component + headless Node SDK |
+| **`@scenio/scene-editor`** | **Embeddable 3D viewing + lightweight editing in web apps** | One Zod-validated document model for viewer, editor, headless Node, and AI agents; zero CSS, zero host I/O |
+
+### Where it fits (system boundary & non-goals)
+
+```text
+Host App (Auth / API / Storage / OPFS / Your UI Panels & CSS)
+   │  loadDocument() · save-request / markSaved() · assetResolver
+   ▼
+@scenio/scene-editor  (Document Schema v6 · Undo/Redo · Selection · Gizmos · AI Tools)
+   │  RuntimeContract (optional WebGL2 / WebGPU)
+   ▼
+three (optional peer) + three-mesh-bvh (optional peer, >2k tri BVH picking)
+```
+
+**Explicit non-goals**: no built-in CSS or UI panels (sizing & chrome belong to the host), no host network I/O or CRDT (optimistic `revision` + structured conflict), no AR/XR, no domain-specific BIM/CAD loaders in the SDK.
+
 ## What this is
 
 One document model, one runtime contract, two shapes:

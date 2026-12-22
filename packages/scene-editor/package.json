@@ -52,10 +52,14 @@
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
-    "three": "^0.186.0"
+    "three": "^0.186.0",
+    "three-mesh-bvh": "^0.9.18"
   },
   "peerDependenciesMeta": {
     "three": {
+      "optional": true
+    },
+    "three-mesh-bvh": {
       "optional": true
     }
   },
@@ -63,12 +67,12 @@
     "@types/three": "^0.186.0",
     "happy-dom": "^20.0.0",
     "three": "^0.186.0",
+    "three-mesh-bvh": "^0.9.18",
     "typescript": "^5.9.3",
     "vite": "^8.3.4",
     "vitest": "^5.0.4"
   },
   "dependencies": {
-    "three-mesh-bvh": "^0.9.18",
     "zod": "^4.6.7"
   }
 }

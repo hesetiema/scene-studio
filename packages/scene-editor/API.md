@@ -3,7 +3,9 @@
 Version: `0.9.0`. Types are the contract; runtime values match the names below. Three entry points: `.` (core), `./element`, `./three`. The package ships no stylesheet; layout is the host's job.
 
 Docs: [English README](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.md) · [简体中文](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.zh-CN.md) · [Project overview](https://github.com/hesetiema/scene-studio/blob/main/README.md) · [llms.txt](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/llms.txt) · [custom-elements.json](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/custom-elements.json)
-**Contents:** [Core entry (`.`)](#core-entry--scenioscene-editor) · [Document schema](#document-schema-zod) · [AI Agent Tool Protocol](#ai-agent-tool-protocol) · [RuntimeContract](#runtimecontract) · [Element entry (`./element`)](#element-entry--scenioscene-editorelement) · [Three entry (`./three`)](#three-entry--scenioscene-editorthree)
+**Tier 1 — Core (start here):** [Core entry (`.`)](#core-entry--scenioscene-editor) · [Document schema](#document-schema-zod) · [RuntimeContract](#runtimecontract) · [Element entry (`./element`)](#element-entry--scenioscene-editorelement) · [ThreeRuntime (`./three`)](#three-entry--scenioscene-editorthree)
+
+**Tier 2 — Optional Toolkit (tree-shaken if unused):** [AI Agent Tool Protocol](#ai-agent-tool-protocol) · [Viewer rigs & business plugins](#viewer-rigs) · [Recipes & framework wrappers](https://github.com/hesetiema/scene-studio/blob/main/docs/RECIPES.md)
 ---
 
 ## Core entry — `@scenio/scene-editor`

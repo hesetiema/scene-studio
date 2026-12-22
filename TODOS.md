@@ -71,6 +71,15 @@
 2. **已完成：Vitest 单测提速**：SDK 配置改为 `pool: "threads"` + `isolate: false`（无 `vi.mock`，happy-dom 文件按文件切换环境，SSR 测试仍保持 node），在本机从 58 s 降到约 12 s（581 用例全绿）。若后续引入模块 mock，需重新评估隔离。
 3. **迈向 `1.0.0` API 冻结前评审**：`BatchTransformCommand` 导出对称性、`RuntimeContract` 六大能力域与 `ResolvedAssetHandle` 契约已在 Phase 0 收口；剩余工作为冻结前最后一次审查元素层与 facade 方法命名对称性及 `1.0.0` semver 承诺。
 
+### 社区对标与 `1.x` 重点关注方向（借鉴 Pascal Editor / Forge Studio / Prismbox）
+
+对照社区最新 Web 3D 编辑器与 AI 工具（Pascal Editor `@pascal-app/mcp`、Forge Studio、Prismbox），结合本仓库“生产级可嵌入 SDK + 零宿主 I/O”定位，后续重点跟踪以下 4 项高 ROI 演进（不破坏主包三入口与零 I/O 不变量）：
+
+1. **独立周边包 `npx @scenio/scene-editor-mcp`**（借鉴 Pascal Editor `@pascal-app/mcp`）：在独立包中封装 `@modelcontextprotocol/sdk` 与 stdio/HTTP 传输层，复用主包 `createSceneToolExecutor` / `SCENE_TOOL_DEFINITIONS`，实现 Claude Code / Cursor / Codex 一行接入读写 `scene.json` 并可选联动浏览器 `<scene-editor>` 实时预览。
+2. **结构化场景 Diff 与 AI 变更审核条**（借鉴 Forge Studio 非破坏性 Patch + Prismbox Real-time Diff Strip）：在 `core/document/` 提供纯函数 `diffSceneDocument(before, after)`（输出 `added`/`removed`/`updated` 字段级摘要），同时服务宿主保存冲突对比视图与 AI `executeTransaction()` 执行后的可视化确认/一键回滚条。
+3. **纯 Node Headless AI 空间感知约定（`metadata.bounds`）**（补齐 Pascal headless 无法重建派生几何的短板）：无需升 schema，鼓励宿主在资产入库或首次加载时用 `inspectModel()` 将世界包围盒缓存到 `object.metadata.bounds`，使无头 Node 下的 AI 工具具备贴地对齐、等距排布与防穿模能力。
+4. **`1.x` 独立 Toolkit 周边包评估**（按依赖隔离与发布节奏拆包）：主包 `@scenio/scene-editor` 保持精简核心三入口；未来当周边能力独立成熟时，优先评估将 Playground 的 OPFS + IDB + Worker 离线大文件缓存引擎（零 `three` 依赖）独立为 `@scenio/scene-editor-storage`，以及在业务 3D 插件数量增长后评估 `@scenio/scene-editor-plugins`。
+
 ### 已知延后 / 暂未排期
 
 - **`data-surface` / `surfaceFromPoint()`**：跟随蒙皮网格运动的热点，明确延后。

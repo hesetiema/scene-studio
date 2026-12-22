@@ -21,10 +21,20 @@
 
 **文档：** 简体中文（本页） · [English](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.md) · [API 参考](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/API.md) · [技术架构与基准](https://github.com/hesetiema/scene-studio/blob/main/docs/ARCHITECTURE.md)
 
+## 为什么选 `@scenio/scene-editor`
+
+| 方案 | 最擅长 | 与 `@scenio/scene-editor` 的核心差异 |
+|---|---|---|
+| **`<model-viewer>`** | 单模型嵌入式展示 | 纯查看器：无场景文档、无层级/Gizmo/撤销重做、无宿主保存冲突契约 |
+| **R3F / TresJS** | 创意 3D 网站与自定义 Shader | 绑定前端框架；文档模型、撤销合并、多选 Gizmo 与导出均需自建 |
+| **Three.js Editor** | 独立完整编辑器应用 | 重型界面耦合，不是零 CSS 可嵌入组件 + 无头 Node SDK |
+| **`@scenio/scene-editor`** | **嵌入业务系统的 3D 查看 + 轻量编辑** | 一套 schema v6 内核覆盖查看、编辑、无头 Node 与 AI 工具；零 CSS、零宿主 I/O |
+
+**系统边界与非目标**：SDK 负责文档模型、撤销重做、选区、Gizmo 与渲染契约；鉴权、后端落库、OPFS 离线缓存、UI 面板与样式、CRDT 多人协作、AR/XR 以及行业专用 BIM 加载器均留在宿主侧。
+
 ## 安装
 
-执行 `npm install @scenio/scene-editor three`（或 `pnpm add @scenio/scene-editor three`），`three@^0.186.0`
-是 peer dependency。然后在应用入口**注册一次**元素：
+执行 `npm install @scenio/scene-editor three`（或 `pnpm add @scenio/scene-editor three`）。`three@^0.186.0`（纯 Node 无头校验可不装）与 `three-mesh-bvh@^0.9.18`（可选，>2,000 面网格自动开启 BVH 拾取加速，未安装时自动回退原生射线拾取）均为可选 peer dependency。然后在应用入口**注册一次**元素：
 `import { defineSceneEditor } from "@scenio/scene-editor/element"; defineSceneEditor();` —— 幂等、
 SSR 安全。之后下面的一切都只是声明式 HTML 或普通 DOM 代码。
 
@@ -221,13 +231,16 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
   （`apps/playground/src/vent/bim/`），因为它们只服务一个产品。包面保持单一、与格式无关：`createResolverAssetLoader`（`<scene-editor>` 内置路径）
   支持 `.glb` / `.gltf` / `.obj` / `.stl`；`createUniversalAssetLoader` 已弃用。
 
-### 入口
+### 入口、体积预算与 Core / Toolkit 分层
 
-| 导入 | 内容 | 场景 |
-|---|---|---|
-| `@scenio/scene-editor/element` | `<scene-editor>` + `defineSceneEditor()` | 大多数集成（查看器 + 编辑器） |
-| `@scenio/scene-editor` | `createSceneEditor()`、schema、命令、错误、资产、插件类型 | Headless 编辑、自定义 runtime、服务端校验 |
-| `@scenio/scene-editor/three` | `ThreeRuntime`、可组合的 viewer rigs、picker、控制器绑定 | 自定义渲染或场景图装配 |
+包已声明 `"sideEffects": false` 支持按需 tree-shaking；Draco / KTX2 / Meshopt / OBJ / STL / Exporter 与可选的 `three-mesh-bvh` 均按需动态 `import()`，不进首屏。
+
+| 层级 | 导入 | 体积（gzip，不含 `three`） | 内容 | 场景 |
+|---|---|---:|---|---|
+| **Core（核心）** | `@scenio/scene-editor/element` | ~14 kB（+ core/three） | `<scene-editor>` + `defineSceneEditor()` | 80% 集成场景（查看器 + 编辑器） |
+| **Core（核心）** | `@scenio/scene-editor` | ~19 kB | `createSceneEditor()`、schema v6、命令、错误、`AssetCache`、`createResolverAssetLoader`、`FakeRuntime` | Headless 编辑、自定义 UI、服务端校验（零 DOM、零 `three`） |
+| **Core（核心）** | `@scenio/scene-editor/three` | ~33 kB | `ThreeRuntime`、`createRenderer`、`exportDocumentBlob`、`setCustomRender` | 自定义渲染器或 WebGL 后处理（`EffectComposer`） |
+| **Optional Toolkit（可选工具集）** | `.`（AI 工具）& `./three`（插件 / Rigs） | 不用即 tree-shake | `SCENE_TOOL_DEFINITIONS` / `createSceneToolExecutor`、`createClippingPlugin`、`createMeasurePlugin`、`createAnnotationPlugin`、可组合 `create*Rig` | AI / MCP 场景编排、业务 3D 覆盖层、自定义装配（见 [RECIPES.md](https://github.com/hesetiema/scene-studio/blob/main/docs/RECIPES.md)） |
 
 ### 框架接入与常见避坑
 

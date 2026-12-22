@@ -25,10 +25,20 @@ Repository: <https://github.com/hesetiema/scene-studio> · Issues: <https://gith
 
 **Docs:** English (this page) · [简体中文](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.zh-CN.md) · [API reference](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/API.md) · [Architecture & benchmarks](https://github.com/hesetiema/scene-studio/blob/main/docs/ARCHITECTURE.md)
 
+## Why `@scenio/scene-editor`
+
+| Option | Best for | Trade-off vs `@scenio/scene-editor` |
+|---|---|---|
+| **`<model-viewer>`** | Standalone single-model showcase | Viewer-only: no document schema, hierarchy, gizmo/undo, or save/conflict flow |
+| **R3F / TresJS** | Creative 3D sites & custom shaders | Framework-coupled; document model, undo merging, gizmos, and export are DIY |
+| **Three.js Editor** | Standalone authoring app | Full-app chrome coupled to DOM; not a zero-CSS embeddable element + headless SDK |
+| **`@scenio/scene-editor`** | **Embeddable 3D viewing + lightweight editing** | One schema-v6 kernel for viewer, editor, headless Node, and AI tools; zero CSS, zero host I/O |
+
+**System boundary & non-goals:** The SDK owns the document model, undo/redo, selection, gizmos, and rendering contract. Auth, backend persistence, OPFS caching, UI panels, CSS, CRDT collaboration, AR/XR, and domain-specific BIM loaders stay in the host.
+
 ## Install
 
-Run `npm install @scenio/scene-editor three` (or `pnpm add @scenio/scene-editor three`); `three@^0.186.0`
-is a peer dependency. Register the element **once** in your app entry with
+Run `npm install @scenio/scene-editor three` (or `pnpm add @scenio/scene-editor three`). Both `three@^0.186.0` (needed only for 3D rendering, optional for headless Node) and `three-mesh-bvh@^0.9.18` (optional BVH picking acceleration for meshes >2,000 triangles; falls back to standard raycasting if omitted) are optional peer dependencies. Register the element **once** in your app entry with
 `import { defineSceneEditor } from "@scenio/scene-editor/element"; defineSceneEditor();` — idempotent
 and SSR-safe. After that, everything below is declarative HTML or ordinary DOM code.
 
@@ -239,13 +249,16 @@ undoable. Full field-level signatures are in [API.md](https://github.com/hesetie
   package keeps a single, format-agnostic surface: `createResolverAssetLoader` (behind `<scene-editor>`)
   loads `.glb` / `.gltf` / `.obj` / `.stl`; `createUniversalAssetLoader` is deprecated.
 
-### Entry points
+### Entry points, bundle sizes & Core vs Toolkit tiers
 
-| Import | What you get | When to use |
-|---|---|---|
-| `@scenio/scene-editor/element` | `<scene-editor>` + `defineSceneEditor()` | Most integrations — viewer **and** editor |
-| `@scenio/scene-editor` | `createSceneEditor()`, schema, commands, errors, assets, plugin types | Headless editing, custom runtimes, server-side validation |
-| `@scenio/scene-editor/three` | `ThreeRuntime` + composable viewer rigs, picker, control bindings | Custom renderer or custom scene-graph wiring |
+All entries declare `"sideEffects": false` for bundler tree-shaking. Heavy decoders/loaders/exporters (Draco, KTX2, Meshopt, OBJ, STL, GLTFExporter, OBJExporter) and optional `three-mesh-bvh` are dynamically `import()`ed only when used.
+
+| Tier | Import | Size (gzip, excl. `three`) | What you get | When to use |
+|---|---|---:|---|---|
+| **Core** | `@scenio/scene-editor/element` | ~14 kB (+ core/three) | `<scene-editor>` + `defineSceneEditor()` | Most integrations — viewer **and** editor |
+| **Core** | `@scenio/scene-editor` | ~19 kB | `createSceneEditor()`, schema v6, commands, errors, `AssetCache`, `createResolverAssetLoader`, `FakeRuntime` | Headless editing, custom UI, server-side validation (zero DOM, zero `three`) |
+| **Core** | `@scenio/scene-editor/three` | ~33 kB | `ThreeRuntime`, `createRenderer`, `exportDocumentBlob`, `setCustomRender` | Custom renderer or post-processing (`EffectComposer`) |
+| **Optional Toolkit** | `.` (`agent-tools`) & `./three` (`plugins`, `rigs`) | tree-shaken if unused | `SCENE_TOOL_DEFINITIONS` / `createSceneToolExecutor`, `createClippingPlugin`, `createMeasurePlugin`, `createAnnotationPlugin`, composable `create*Rig`s | AI/MCP scene control, CAD/twin overlays, custom viewer assembly (see [RECIPES.md](https://github.com/hesetiema/scene-studio/blob/main/docs/RECIPES.md)) |
 
 ### Framework integration & troubleshooting
 

@@ -104,7 +104,8 @@ if (rt.rendererBackend === "webgl2") {
 
 - **对象级写入**（`add_object`、`remove_object`、`clone_object`、`reparent_object`、`set_transform`、`batch_transform`、`set_material`）全部走 **Zod 校验 + 可撤销原子命令**；
 - **`set_view`** 经 `ViewStateSchema.parse()` 全量校验后写入持久化视图（非撤销栈）；**`select_objects`** 为瞬态选区；
-- 支持 **`allowlist`** 权限收窄、`inspect_scene` 分页（`offset`/`limit`/`hasMore`），以及失败自动回滚的 **`executeTransaction(calls)`**（底层走 `editor.runInTransaction()`：同步还原命令、视图、选区与 redo/dirty 状态；事务内禁止 `undo`/`redo`，会被拒绝并回滚前面步骤）。
+- 支持 **`allowlist`** 权限收窄、`inspect_scene` 分页（`offset`/`limit`/`hasMore`），以及失败自动回滚的 **`executeTransaction(calls)`**（底层走 `editor.runInTransaction()`：同步还原命令、视图、选区与 redo/dirty 状态；事务内禁止 `undo`/`redo`，会被拒绝并回滚前面步骤）；
+- **Headless vs 浏览器能力边界**：纯 Node 无头模式负责结构、Schema、层级与数值变换（不重建外部 glTF 或 `custom` 节点的派生几何；若需让无头 AI 做贴地/防穿模摆位，可在入库或首次加载时通过 `inspectModel()` 将包围盒缓存到 `object.metadata.bounds`）；实时渲染与射线拾取由浏览器 `<scene-editor>` 承担。
 
 ### 3.1 浏览器内嵌 AI 副驾驶（1 行绑定 `<scene-editor>`）
 

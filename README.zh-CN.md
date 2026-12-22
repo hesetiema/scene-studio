@@ -6,6 +6,29 @@
 
 **文档：** 简体中文（本页） · [English](README.md) · [技术架构与基准](docs/ARCHITECTURE.md) · [包快速上手](packages/scene-editor/README.zh-CN.md) · [API 参考](packages/scene-editor/API.md)
 
+## 为什么选 `@scenio/scene-editor`
+
+| 方案 | 最擅长 | 与 `@scenio/scene-editor` 的核心差异 |
+|---|---|---|
+| **`<model-viewer>`** | 单模型嵌入式展示 | 纯查看器：无多对象场景文档、无层级/Gizmo/撤销重做、无宿主保存与冲突契约 |
+| **React Three Fiber / TresJS** | 创意 3D 网站与自定义 Shader | 绑定前端框架；文档校验、撤销合并、多选 Gizmo、导出与冲突处理均需从零自建 |
+| **Three.js Editor / PlayCanvas** | 独立完整 3D 编辑器应用 | 重型独立 UI 与引擎耦合，不适合作为零 CSS 组件嵌入现有业务系统或无头 Node 管线 |
+| **`@scenio/scene-editor`** | **嵌入业务系统的 3D 查看 + 轻量场景编辑** | 查看器/编辑器/无头 Node/AI Agent 共用一套 Zod 文档内核；零 CSS、零宿主 I/O |
+
+### 系统边界与非目标（Where it fits）
+
+```text
+宿主应用（鉴权 / 后端 API / OPFS 缓存 / 自有 UI 面板与 CSS）
+   │  loadDocument() · save-request / markSaved() · assetResolver
+   ▼
+@scenio/scene-editor（文档 Schema v6 · 撤销重做 · 选区 · Gizmo · AI 工具协议）
+   │  RuntimeContract（WebGL2 默认 / WebGPU 可选）
+   ▼
+three（可选 peer）+ three-mesh-bvh（可选 peer，>2k 面自动开启 BVH 拾取加速）
+```
+
+**明确不做**：不附带 CSS 或 UI 面板（样式与面板归宿主）、不做后端 I/O 或 CRDT（走 `revision` 校验与结构化冲突）、不做 AR/XR、不把特定行业的 BIM/FBX 加载器塞进通用 SDK。
+
 ## 这是什么
 
 一套文档模型、一个渲染契约、两种形态：
