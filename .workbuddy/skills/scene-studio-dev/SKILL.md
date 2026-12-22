@@ -1,6 +1,6 @@
 ---
 name: scene-studio-dev
-description: scene-studio 仓库（@scenio/scene-editor —— 可嵌入的 3D 场景编辑器 SDK，纯 TS 多层包 + playground 宿主）内做任何改动的强制流程。用于：修改 packages/scene-editor 的 core/runtime/element/three/assets 任一层、改 apps/playground（含 apps/playground/src/bim）、新增查看器或编辑器能力、修 bug、跑测试门禁、发版、审查改动、判断"这个改动该不该动手"。提供风险分级与停手判断、验收标准模板、分层落点选择、按改动类型匹配的验证命令、证据输出格式，以及可执行的 import 边界检查脚本。触发词：scene-studio、scene-editor、scenio、模块化体检、边界检查、跑门禁。
+description: scene-studio 仓库（@scenio/scene-editor —— 可嵌入的 3D 场景编辑器 SDK，纯 TS 多层包 + playground 宿主）内做任何改动的强制流程。用于：修改 packages/scene-editor 的 core/runtime/element/three/assets 任一层、改 apps/playground（含 apps/playground/src/bim）、新增查看器或编辑器能力、修 bug、跑测试门禁、发版、审查改动、判断"这个改动该不该动手"。提供风险分级与停手判断、验收标准模板、分层落点选择、按改动类型匹配的验证命令、证据输出格式，以及可执行的 import 边界检查脚本。触发词：scene-studio、scene-editor、scenio、模块化体检、边界检查、跑门禁、插件契约、工具 schema、加载器弃用、文档配方审查。
 ---
 
 # scene-studio 开发流程
@@ -26,6 +26,9 @@ description: scene-studio 仓库（@scenio/scene-editor —— 可嵌入的 3D �
 验收：<具体命令或断言>
 缺口：<缺什么；无则写"无">
 ```
+
+涉及**公开面**（`RuntimeContract` 新成员 / 插件 / 对外 JSON Schema 工具 / 加载器弃用 / 文档 recipe）时：
+动手前加读 `references/design-contracts.md`，交付前逐条过它的 §6 红灯清单（12 条）。
 
 ### 风险分级与义务
 
@@ -61,6 +64,7 @@ description: scene-studio 仓库（@scenio/scene-editor —— 可嵌入的 3D �
 | 元素属性 / 查看器交互 / 加载路径 | 再加 `pnpm test:e2e` |
 | 渲染输出（材质、光照、着色器） | 再加 `pnpm test:e2e:visual` |
 | 合批、拾取、rig、资源生命周期 | 再加 `pnpm test:perf` |
+| 插件 / `RuntimeContract` 新成员 / 对外工具 schema / 加载器弃用 | 再加 `pnpm test:boundaries` + 一条经公开缝的集成测试 + `references/design-contracts.md` §6 |
 
 单文件调试：`pnpm --filter @scenio/scene-editor test test/core/document-schema.test.ts`
 
@@ -102,6 +106,14 @@ description: scene-studio 仓库（@scenio/scene-editor —— 可嵌入的 3D �
 - 没有可复现用例，不声称修好了缺陷。
 - 发现 `docs/ARCHITECTURE.md` 与代码不一致时，改**文档**（准确规则在 AGENTS.md 不变式 3），
   不要反向改代码去迁就过期描述。
+- **不用 `as` 绕过契约**：插件 / 适配层不得 `context.runtime as {...}` 摸未声明的 `scene/renderer/render`；
+  新能力按 `RuntimeContract` 可选成员 + `FakeRuntime` 兜底 + `ThreeRuntime` 实现三处同步。
+- **不手写第二份 schema**：对外 JSON Schema 与 Zod 必须同源（或附对齐测试）；对外入参禁止裸
+  `z.record(z.string(), z.unknown())`，`parse` 后对目标结构整份再 parse。
+- **`@deprecated` 不等于收敛**：调用方清零、旧实现委托或共享 helper、行为差异写 Migration，
+  缺一不算完成；行为变更不得写「strict superset」。
+- **文档里的代码片段算代码**：能过 `tsc` 或旁注「未编译示例」；对外「每次/永远/严格」类宣称逐条可证。
+  细则见 `references/design-contracts.md`。
 
 ---
 
@@ -127,6 +139,7 @@ description: scene-studio 仓库（@scenio/scene-editor —— 可嵌入的 3D �
 
 | 场景 | 去读 |
 |---|---|
+| 改到公开面 / 插件 / 工具 schema / 弃用 / 文档 recipe | `references/design-contracts.md` —— 红绿灯 + 交付前 12 条红灯清单 |
 | 排查修不好（连续多轮） | `references/protocols.md` §排查规程 —— 第 3–4 轮必须清空上下文重来 |
 | 要审别人（或自己的）改动 | `references/protocols.md` §审查规程 —— 写审分离，上限 3 轮 |
 | 提交 / 发版 | `references/protocols.md` §发布四要素 —— 缺一不发布 |
