@@ -35,8 +35,6 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - name: Install (lockfile)
-        run: pnpm install --frozen-lockfile
       - name: "Override three to ${{ matrix.three }} (pnpm.overrides)"
         env:
           THREE_VERSION: ${{ matrix.three }}
@@ -75,6 +73,11 @@ jobs:
           cache: pnpm
       - name: Install (lockfile)
         run: pnpm install --frozen-lockfile
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Critical flows
@@ -118,6 +121,11 @@ jobs:
           cache: pnpm
       - name: Install (lockfile)
         run: pnpm install --frozen-lockfile
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Visual regression (SwiftShader, canvas only)

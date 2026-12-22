@@ -200,6 +200,44 @@ function checkSdk(rootDir) {
   }
 
   violations.push(...detectCycles(files, graph, rel, "B3"));
+
+  // B4: headless entry (`src/index.ts`) must not statically reach `three`
+  // transitively (ignoring type-only and lazy dynamic imports).
+  const runtimeGraph = new Map();
+  const staticThreeFiles = new Set();
+  for (const file of files) {
+    const runtimeDeps = [];
+    for (const { spec, kind } of importsOf(file)) {
+      if (kind === "type" || kind === "lazy") continue;
+      if (isThree(spec)) staticThreeFiles.add(file);
+      const dep = resolveLocal(file, spec);
+      if (dep) runtimeDeps.push(dep);
+    }
+    runtimeGraph.set(file, runtimeDeps);
+  }
+  const indexEntry = path.join(rootDir, "index.ts");
+  if (runtimeGraph.has(indexEntry)) {
+    const seen = new Set([indexEntry]);
+    const queue = [[indexEntry, [rel(indexEntry)]]];
+    while (queue.length > 0) {
+      const [curr, chain] = queue.shift();
+      if (staticThreeFiles.has(curr)) {
+        violations.push({
+          rule: "B4",
+          where: rel(curr),
+          detail: `headless entry "index.ts" statically reaches "three" via ${chain.join(" -> ")}. Keep index.ts three-free at module scope.`,
+        });
+        break;
+      }
+      for (const next of runtimeGraph.get(curr) ?? []) {
+        if (!seen.has(next)) {
+          seen.add(next);
+          queue.push([next, [...chain, rel(next)]]);
+        }
+      }
+    }
+  }
+
   const edges = [...graph.values()].reduce((a, b) => a + b.length, 0);
   return { name: "sdk", files: files.length, edges, violations, lazyThree };
 }

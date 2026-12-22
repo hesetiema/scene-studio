@@ -20,7 +20,7 @@ name: Publish
 # trusted publishing yet.
 on:
   push:
-    tags: ["0.*"]
+    tags: ["0.*", "1.*"]
   workflow_dispatch:
 
 permissions:
@@ -57,12 +57,16 @@ jobs:
           echo "releasing ${PKG} from ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}"
       - name: Release metadata
         run: pnpm test:release
+      - name: Import boundaries
+        run: pnpm test:boundaries
       - name: Typecheck
         run: pnpm typecheck
       - name: Unit tests
         run: pnpm test
       - name: Build
         run: pnpm build
+      - name: Pack + consume
+        run: pnpm test:pack
       - name: Release identity
         # Job logs need admin rights to read from outside; annotations do not.
         # These are the exact claims npm matches against the trusted publisher,
