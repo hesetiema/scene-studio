@@ -94,6 +94,15 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
   /** Previous frame timestamp, ms; `-1` = no frame yet, so the first delta is 0. */
   let last = -1;
   let elapsed = 0;
+  /**
+   * True while a frame (or a synchronous invalidate flush) is running:
+   * `step` → subscribers → `draw` → `afterDraw`. Re-entrant `invalidate()` /
+   * `start()` calls must only mark bits or no-op; scheduling another rAF from
+   * here would double-book the next frame and leak a handle `stop()` cannot see.
+   */
+  let inFrame = false;
+  /** `stop()` called mid-frame: finish the current frame, then park. */
+  let stopRequested = false;
 
   // Reused every frame: a fresh object at 60 Hz is a GC sawtooth for no gain.
   // Callbacks that retain it must copy the numbers out.
@@ -113,12 +122,31 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
   };
 
   const start = (): void => {
-    if (disposed || handle !== null) return;
+    // `inFrame`: the frame that is running will schedule its own successor in
+    // `finally` (camera-rig calls `onScheduleFrame` from inside `step`).
+    if (disposed || handle !== null || inFrame) return;
     const raf = requestFrame();
     if (!raf) return;
     // Restart clean: a pause must not hand the next frame the paused span.
     last = -1;
+    stopRequested = false;
     handle = raf(frame);
+  };
+
+  const flushSync = (): void => {
+    const flushed = dirtyMask;
+    dirtyMask = RenderDirty.None;
+    inFrame = true;
+    try {
+      options.draw(info, flushed);
+      options.afterDraw?.();
+    } finally {
+      inFrame = false;
+    }
+    // A draw that invalidated itself mid-flush asks for a follow-up frame
+    // instead of recursing into a second draw.
+    if (!disposed && !stopRequested && dirtyMask !== RenderDirty.None) start();
+    stopRequested = false;
   };
 
   const frame = (now: number): void => {
@@ -134,6 +162,7 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
 
     const initialDirty = dirtyMask;
     dirtyMask = RenderDirty.None;
+    inFrame = true;
 
     try {
       options.step?.(info, now);
@@ -149,9 +178,12 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
       options.draw(info, drawMask);
       options.afterDraw?.();
     } finally {
+      inFrame = false;
+      const stoppedMidFrame = stopRequested;
+      stopRequested = false;
       // A throwing subscriber costs one frame, not the loop: the next frame is
       // still scheduled, so a broken host callback cannot freeze the canvas.
-      if (!disposed && (dirtyMask !== RenderDirty.None || options.shouldRun())) {
+      if (!disposed && !stoppedMidFrame && (dirtyMask !== RenderDirty.None || options.shouldRun())) {
         const raf = requestFrame();
         if (raf) handle = raf(frame);
       }
@@ -168,11 +200,13 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
     invalidate(mask: RenderDirtyMask = RenderDirty.Visual, opts?: InvalidateOptions): void {
       if (disposed) return;
       dirtyMask |= mask;
+      // Mid-frame callers (step, a host `onFrame` subscriber, draw, afterDraw)
+      // get their bits folded into the draw that is already happening, or into
+      // the post-frame scheduling. Scheduling a fresh rAF here would double-book
+      // the next frame and overwrite the handle `finally` expects to own.
+      if (inFrame) return;
       if (opts?.sync || !requestFrame()) {
-        const flushed = dirtyMask;
-        dirtyMask = RenderDirty.None;
-        options.draw(info, flushed);
-        options.afterDraw?.();
+        flushSync();
         return;
       }
       start();
@@ -182,12 +216,18 @@ export function createFrameLoop(options: FrameLoopOptions): FrameLoop {
     },
     start,
     stop(): void {
+      if (inFrame) {
+        // `handle` is null for the duration of the frame; let `finally` see
+        // this and park instead of booking the next frame.
+        stopRequested = true;
+        return;
+      }
       if (handle === null) return;
       cancelFrame(handle);
       handle = null;
     },
     get running(): boolean {
-      return handle !== null;
+      return handle !== null || inFrame;
     },
     dispose(): void {
       disposed = true;

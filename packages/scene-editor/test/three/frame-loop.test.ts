@@ -253,4 +253,129 @@ describe("frame loop", () => {
     expect(clock.pending).toBe(0);
     expect(loop.dirtyMask).toBe(RenderDirty.None);
   });
+
+  it("coalesces invalidate() from inside a frame into that frame, without double-scheduling rAF", () => {
+    const clock = manualClock();
+    const masks: number[] = [];
+    let insideSubscriberDraws = -1;
+    const loop = createFrameLoop({
+      raf: clock.raf,
+      caf: clock.caf,
+      draw: (_info, mask) => masks.push(mask),
+      shouldRun: () => true,
+    });
+    loop.subscribe(() => {
+      loop.invalidate(RenderDirty.Visual, { sync: true });
+      insideSubscriberDraws = masks.length;
+    });
+
+    loop.start();
+    expect(clock.pending).toBe(1);
+
+    clock.step(16);
+    // `sync` inside a subscriber must not re-enter draw; bits ride along with
+    // the in-flight draw, and exactly one rAF is booked for the next frame.
+    expect(insideSubscriberDraws).toBe(0);
+    expect(masks).toEqual([RenderDirty.Visual]);
+    expect(clock.pending).toBe(1);
+
+    clock.step(32);
+    expect(masks).toEqual([RenderDirty.Visual, RenderDirty.Visual]);
+    expect(clock.pending).toBe(1);
+    loop.dispose();
+  });
+
+  it("start() called from step/subscriber (camera-rig scheduleFrame) does not book a second rAF", () => {
+    const clock = manualClock();
+    let restarts = 0;
+    const loop = createFrameLoop({
+      raf: clock.raf,
+      caf: clock.caf,
+      step: () => loop.start(),
+      draw: () => {},
+      shouldRun: () => true,
+    });
+    loop.subscribe(() => {
+      restarts += 1;
+      loop.start();
+    });
+
+    loop.start();
+    clock.step(16);
+    expect(restarts).toBe(1);
+    expect(clock.pending).toBe(1);
+
+    clock.step(32);
+    expect(restarts).toBe(2);
+    expect(clock.pending).toBe(1);
+    loop.dispose();
+  });
+
+  it("queues exactly one follow-up frame when draw invalidates itself", () => {
+    const clock = manualClock();
+    let draws = 0;
+    const loop = createFrameLoop({
+      raf: clock.raf,
+      caf: clock.caf,
+      draw: () => {
+        draws += 1;
+        if (draws === 1) loop.invalidate(RenderDirty.Visual);
+      },
+      shouldRun: () => false,
+    });
+
+    loop.start();
+    clock.step(16);
+    expect(draws).toBe(1);
+    expect(clock.pending).toBe(1);
+
+    clock.step(32);
+    expect(draws).toBe(2);
+    expect(clock.pending).toBe(0);
+  });
+
+  it("parks when stop() is called from inside a subscriber", () => {
+    const clock = manualClock();
+    const order: string[] = [];
+    const loop = createFrameLoop({
+      raf: clock.raf,
+      caf: clock.caf,
+      step: () => order.push("step"),
+      draw: () => order.push("draw"),
+      shouldRun: () => true,
+    });
+    loop.subscribe(() => {
+      order.push("user");
+      expect(loop.running).toBe(true);
+      loop.stop();
+    });
+
+    loop.start();
+    clock.step(16);
+    expect(order).toEqual(["step", "user", "draw"]);
+    expect(clock.pending).toBe(0);
+    expect(loop.running).toBe(false);
+  });
+
+  it("does not re-enter draw when a synchronous flush invalidates itself", () => {
+    const clock = manualClock();
+    let draws = 0;
+    const loop = createFrameLoop({
+      raf: clock.raf,
+      caf: clock.caf,
+      draw: () => {
+        draws += 1;
+        if (draws === 1) loop.invalidate(RenderDirty.Visual, { sync: true });
+      },
+      shouldRun: () => false,
+    });
+
+    loop.invalidate(RenderDirty.All, { sync: true });
+    expect(draws).toBe(1);
+    // The nested invalidation is honoured by one follow-up frame, not recursion.
+    expect(clock.pending).toBe(1);
+    clock.step(16);
+    expect(draws).toBe(2);
+    expect(clock.pending).toBe(0);
+  });
 });
