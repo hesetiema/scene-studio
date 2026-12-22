@@ -88,29 +88,50 @@ writeFileSync(
   `${JSON.stringify({ name: "pack-smoke-consumer", private: true, type: "module" }, null, 2)}\n`,
 );
 
-  step("consumer: npm install tarball + three floor + toolchain");
+  const tsVersion = (pkg.devDependencies?.typescript ?? "5.9.3").replace(/^[\^~]/, "");
+  const viteVersion = (pkg.devDependencies?.vite ?? "8.3.4").replace(/^[\^~]/, "");
+
+  step("consumer: npm install tarball WITHOUT three (headless zero-three check)");
+  run("npm", ["install", "--no-audit", "--no-fund", tarball], consumer);
+  writeFileSync(
+    join(consumer, "smoke-headless.mjs"),
+    [
+      `import assert from "node:assert/strict";`,
+      `import { SCENE_EDITOR_VERSION, SCHEMA_VERSION, SceneDocumentSchema, parseSceneDocument, FakeRuntime, BatchTransformCommand } from "@scenio/scene-editor";`,
+      `assert.equal(SCENE_EDITOR_VERSION, ${JSON.stringify(pkg.version)});`,
+      `const doc = ${SMOKE_DOC};`,
+      `assert.equal(parseSceneDocument({ ...doc, schemaVersion: 2 }).schemaVersion, SCHEMA_VERSION);`,
+      `assert.equal(typeof FakeRuntime, "function");`,
+      `assert.equal(typeof BatchTransformCommand, "function");`,
+      `console.log("headless zero-three smoke OK");`,
+      ``,
+    ].join("\n"),
+  );
+  run("node", ["smoke-headless.mjs"], consumer);
+
+  step("consumer: npm install three floor + toolchain");
   run(
     "npm",
     [
       "install",
       "--no-audit",
       "--no-fund",
-      tarball,
       `three@${threeFloor}`,
       `@types/three@${threeFloor}`,
-      "typescript@5.9.3",
-      "vite@8.3.4",
+      `typescript@${tsVersion}`,
+      `vite@${viteVersion}`,
     ],
     consumer,
   );
 
-  step("consumer: node ESM smoke (core + three entries, no DOM)");
+  step("consumer: node ESM smoke (core + three + SSR element entries, no DOM)");
   writeFileSync(
     join(consumer, "smoke-node.mjs"),
     [
       `import assert from "node:assert/strict";`,
       `import { SCENE_EDITOR_VERSION, SCHEMA_VERSION, SceneDocumentSchema, parseSceneDocument, FakeRuntime, AssetCache, createResolverAssetLoader, BatchTransformCommand, resolvedAssetUrl } from "@scenio/scene-editor";`,
       `import { ThreeRuntime, createRenderer } from "@scenio/scene-editor/three";`,
+      `import { defineSceneEditor, SceneEditorElement } from "@scenio/scene-editor/element";`,
       `assert.equal(SCENE_EDITOR_VERSION, ${JSON.stringify(pkg.version)});`,
       `const doc = ${SMOKE_DOC};`,
       `assert.equal(typeof SceneDocumentSchema.parse(doc).sceneId, "string");`,
@@ -123,6 +144,8 @@ writeFileSync(
       `assert.equal(resolvedAssetUrl({ url: "https://example.test/a.glb" }), "https://example.test/a.glb");`,
       `assert.equal(typeof ThreeRuntime, "function");`,
       `assert.equal(typeof createRenderer, "function");`,
+      `assert.equal(typeof SceneEditorElement, "function");`,
+      `defineSceneEditor(); // SSR no-op without customElements`,
       `console.log("node smoke OK");`,
       ``,
     ].join("\n"),

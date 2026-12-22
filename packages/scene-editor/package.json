@@ -3,6 +3,7 @@
   "version": "0.9.0",
   "description": "Embeddable 3D scene editor SDK: document model, selection, transform gizmos, undo/redo, and host-driven save/conflict flows.",
   "type": "module",
+  "sideEffects": false,
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -36,10 +37,13 @@
       "import": "./dist/element-entry.js"
     }
   },
+  "customElements": "custom-elements.json",
   "files": [
     "dist",
     "API.md",
-    "README.zh-CN.md"
+    "README.zh-CN.md",
+    "llms.txt",
+    "custom-elements.json"
   ],
   "scripts": {
     "build": "vite build && tsc -p tsconfig.build.json",
@@ -50,14 +54,18 @@
   "peerDependencies": {
     "three": "^0.186.0"
   },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@types/three": "^0.186.0",
     "happy-dom": "^20.0.0",
     "three": "^0.186.0",
     "typescript": "^5.9.3",
     "vite": "^8.3.4",
-    "vitest": "^5.0.4",
-    "zod": "^4.6.7"
+    "vitest": "^5.0.4"
   },
   "dependencies": {
     "three-mesh-bvh": "^0.9.18",

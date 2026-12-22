@@ -1,0 +1,101 @@
+{
+  "schemaVersion": "1.0.0",
+  "readme": "README.md",
+  "modules": [
+    {
+      "kind": "javascript-module",
+      "path": "dist/element-entry.js",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "SceneEditorElement",
+          "tagName": "scene-editor",
+          "customElement": true,
+          "description": "Embeddable 3D scene editor and model viewer Web Component. Ships no CSS; size via host styles.",
+          "attributes": [
+            { "name": "src", "type": { "text": "string" }, "description": "Declarative model URL read once at connect." },
+            { "name": "src-format", "type": { "text": "'glb' | 'gltf' | 'obj' | 'stl'" }, "description": "Explicit format override for extensionless src URLs." },
+            { "name": "mode", "type": { "text": "'viewer' | 'editor'" }, "description": "Viewer vs authoring mode (derived automatically when omitted)." },
+            { "name": "keyboard-shortcuts", "type": { "text": "'auto' | 'none'" }, "default": "'auto'", "description": "Disable built-in keyboard shortcut handling when the host owns global hotkeys." },
+            { "name": "transform-space", "type": { "text": "'world' | 'local'" }, "default": "'world'", "description": "Transform gizmo coordinate space." },
+            { "name": "loading", "type": { "text": "'eager' | 'lazy'" }, "default": "'eager'", "description": "Defer src load until intersection when set to 'lazy'." },
+            { "name": "reveal", "type": { "text": "'auto' | 'interaction' | 'manual'" }, "default": "'auto'", "description": "When to dismiss slot='poster'." },
+            { "name": "seamless-poster", "type": { "text": "boolean" }, "description": "Fade poster out seamlessly over the rendered canvas." },
+            { "name": "with-credentials", "type": { "text": "boolean" }, "description": "Forward CORS credentials on asset fetches." },
+            { "name": "decoder-path", "type": { "text": "string" }, "description": "Self-hosted base URL containing draco/gltf/ and basis/ payloads." },
+            { "name": "decoder-cdn", "type": { "text": "boolean" }, "description": "Load Draco/KTX2/Meshopt decoders from the pinned jsDelivr CDN." },
+            { "name": "instancing", "type": { "text": "boolean" }, "default": "true", "description": "Enable/disable spatial InstancedMesh draw-call batching." },
+            { "name": "camera-orbit", "type": { "text": "string" }, "description": "Spherical orbit pose (e.g. '0deg 75deg 2m')." },
+            { "name": "camera-target", "type": { "text": "string" }, "description": "Orbit target coordinates (e.g. '0m 1m 0m')." },
+            { "name": "field-of-view", "type": { "text": "string" }, "description": "Vertical FOV (e.g. '45deg' or 'auto')." },
+            { "name": "min-camera-orbit", "type": { "text": "string" }, "description": "Lower spherical orbit clamp." },
+            { "name": "max-camera-orbit", "type": { "text": "string" }, "description": "Upper spherical orbit clamp." },
+            { "name": "min-field-of-view", "type": { "text": "string" }, "description": "Minimum vertical FOV." },
+            { "name": "max-field-of-view", "type": { "text": "string" }, "description": "Maximum vertical FOV." },
+            { "name": "camera-damping", "type": { "text": "number" }, "description": "OrbitControls damping factor." },
+            { "name": "interpolation-decay", "type": { "text": "number" }, "description": "Camera transition easing decay in milliseconds." },
+            { "name": "auto-rotate", "type": { "text": "boolean" }, "description": "Enable turntable auto-rotation." },
+            { "name": "rotation-per-second", "type": { "text": "string" }, "description": "Turntable speed (e.g. '30deg')." },
+            { "name": "auto-rotate-delay", "type": { "text": "number" }, "description": "Delay in ms before auto-rotate resumes after interaction." },
+            { "name": "disable-pan", "type": { "text": "boolean" }, "description": "Disable camera panning." },
+            { "name": "disable-zoom", "type": { "text": "boolean" }, "description": "Disable camera zooming." },
+            { "name": "disable-tap", "type": { "text": "boolean" }, "description": "Disable click-to-select on canvas." },
+            { "name": "orbit-sensitivity", "type": { "text": "number" }, "description": "Pointer orbit sensitivity multiplier." },
+            { "name": "zoom-sensitivity", "type": { "text": "number" }, "description": "Pointer zoom sensitivity multiplier." },
+            { "name": "pan-sensitivity", "type": { "text": "number" }, "description": "Pointer pan sensitivity multiplier." },
+            { "name": "touch-action", "type": { "text": "'none' | 'pan-x' | 'pan-y'" }, "description": "Touch gesture policy on canvas." },
+            { "name": "tone-mapping", "type": { "text": "'neutral' | 'aces' | 'agx' | 'commerce' | 'none'" }, "description": "Viewport tone mapping mode (preview only)." },
+            { "name": "exposure", "type": { "text": "number" }, "description": "Viewport exposure multiplier (preview only)." },
+            { "name": "display-mode", "type": { "text": "'studio' | 'xray' | 'wireframe' | 'normal' | 'clay'" }, "description": "Viewport shading overlay (preview only)." },
+            { "name": "explode", "type": { "text": "number" }, "description": "Component explode factor in [0, 1] (preview only)." },
+            { "name": "environment-image", "type": { "text": "string" }, "description": "IBL preset ('neutral' | 'studio') or HDR/EXR URL." },
+            { "name": "skybox-image", "type": { "text": "string" }, "description": "Equirectangular skybox HDR/EXR/image URL." },
+            { "name": "shadow-intensity", "type": { "text": "number" }, "description": "Contact shadow opacity in [0, 2]." },
+            { "name": "shadow-softness", "type": { "text": "number" }, "description": "Contact shadow blur softness in [0, 1]." },
+            { "name": "variant-name", "type": { "text": "string" }, "description": "Active KHR_materials_variants name." },
+            { "name": "camera-name", "type": { "text": "string" }, "description": "Active embedded glTF camera name." },
+            { "name": "animation-name", "type": { "text": "string" }, "description": "Active animation clip name." },
+            { "name": "animation-crossfade-duration", "type": { "text": "number" }, "description": "Crossfade duration in seconds when switching clips." },
+            { "name": "autoplay", "type": { "text": "boolean" }, "description": "Automatically play the active animation clip on load." },
+            { "name": "pause-at-end", "type": { "text": "boolean" }, "description": "Clamp playback at the end of a non-looping clip." },
+            { "name": "live-view-events", "type": { "text": "boolean" }, "description": "Opt in to per-frame view-changing events." },
+            { "name": "alt", "type": { "text": "string" }, "description": "Accessible label mirrored to the canvas aria-label." }
+          ],
+          "events": [
+            { "name": "scene-ready", "type": { "text": "CustomEvent<{}>" }, "description": "Dispatched once the runtime and facade are initialized." },
+            { "name": "load", "type": { "text": "CustomEvent<{ sceneId: string; revision: number }>" }, "description": "Dispatched after document load and viewer framing complete." },
+            { "name": "progress", "type": { "text": "CustomEvent<{ totalProgress: number; reason: string }>" }, "description": "Normalized [0, 1] asset load progress." },
+            { "name": "error", "type": { "text": "CustomEvent<{ code: string; message: string; cause?: unknown }>" }, "description": "Structured SDK error event." },
+            { "name": "selection-change", "type": { "text": "CustomEvent<{ ids: string[] }>" }, "description": "Selected object IDs changed." },
+            { "name": "history-change", "type": { "text": "CustomEvent<{ canUndo: boolean; canRedo: boolean; dirty: boolean }>" }, "description": "Undo/redo availability or dirty state changed." },
+            { "name": "view-change", "type": { "text": "CustomEvent<{ view: ViewState }>" }, "description": "Committed camera/light/environment view change." },
+            { "name": "view-changing", "type": { "text": "CustomEvent<{ view: ViewState }>" }, "description": "High-frequency live view updates (requires live-view-events)." },
+            { "name": "camera-change", "type": { "text": "CustomEvent<{ source: string }>" }, "description": "Camera pose changed during user interaction or easing." },
+            { "name": "save-request", "type": { "text": "CustomEvent<{ reason: string; document: SceneDocument; revision: number }>" }, "description": "Host should persist document and call markSaved(revision)." },
+            { "name": "play", "type": { "text": "CustomEvent<{ name: string | null }>" }, "description": "Animation playback started." },
+            { "name": "pause", "type": { "text": "CustomEvent<{ name: string | null }>" }, "description": "Animation playback paused." },
+            { "name": "loop", "type": { "text": "CustomEvent<{ name: string | null }>" }, "description": "Animation clip looped." },
+            { "name": "finished", "type": { "text": "CustomEvent<{ name: string | null }>" }, "description": "Non-looping animation clip finished." },
+            { "name": "variant-change", "type": { "text": "CustomEvent<{ name: string | null }>" }, "description": "Active material variant changed." },
+            { "name": "visibility-change", "type": { "text": "CustomEvent<{ visible: boolean }>" }, "description": "Viewport intersection visibility changed." },
+            { "name": "hotspot-visibility", "type": { "text": "CustomEvent<{ name: string; visible: boolean }>" }, "description": "Hotspot facing-camera visibility changed." },
+            { "name": "poster-dismissed", "type": { "text": "CustomEvent<{}>" }, "description": "Poster overlay dismissed." },
+            { "name": "capability-degraded", "type": { "text": "CustomEvent<{ capability: string; reason: string }>" }, "description": "Optional GPU capability degraded (webgpu, ibl, contact-shadow)." }
+          ],
+          "slots": [
+            { "name": "poster", "description": "Placeholder overlay shown until reveal triggers." },
+            { "name": "progress-bar", "description": "Custom loading progress indicator." },
+            { "name": "error", "description": "Custom error overlay shown on load/init failure." },
+            { "name": "hotspot-*", "description": "3D-anchored DOM overlays positioned via data-position and optional data-normal." }
+          ],
+          "cssProperties": [
+            { "name": "--min-hotspot-opacity", "default": "0.25", "description": "Opacity applied to hotspots whose data-normal faces away from the camera." }
+          ]
+        }
+      ],
+      "exports": [
+        { "kind": "custom-element-definition", "name": "scene-editor", "declaration": { "name": "SceneEditorElement" } }
+      ]
+    }
+  ]
+}

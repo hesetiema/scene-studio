@@ -2,6 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   build: {
+    sourcemap: true,
     lib: {
       entry: {
         index: "src/index.ts",
@@ -11,7 +12,7 @@ export default defineConfig({
       formats: ["es"],
     },
     rollupOptions: {
-      external: ["three", /^three\//, "zod"],
+      external: ["three", /^three\//, "three-mesh-bvh", /^three-mesh-bvh\//, "zod"],
     },
   },
   test: {

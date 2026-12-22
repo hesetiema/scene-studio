@@ -1,0 +1,126 @@
+# @scenio/scene-editor — LLM & Agent Quick Reference
+
+> Embeddable 3D scene editor and model viewer Web Component + headless document/history/runtime SDK (v0.9.0, ESM only, `three@^0.186.0` peer dependency).
+
+## 1. Entry Points (Exactly Three — Do Not Invent Subpaths)
+
+- `@scenio/scene-editor/element` — `<scene-editor>` Web Component, `defineSceneEditor()`, `downloadBlob()`, `SceneEditorElement`. SSR-safe to import; call `defineSceneEditor()` in the browser.
+- `@scenio/scene-editor` — Zero-DOM, zero-`three` headless core: `createSceneEditor({ runtime })`, `FakeRuntime`, Zod schema v6 (`SceneDocumentSchema`, `parseSceneDocument`, `createSceneDocument`, `createDocumentFromAsset`, `createEmptyDocument`), commands (`TransformCommand`, `BatchTransformCommand`), `AssetCache`, `createResolverAssetLoader`, `SceneEditorError`, `AssetError`, plugin types.
+- `@scenio/scene-editor/three` — `ThreeRuntime` (`new ThreeRuntime(...)` or `await ThreeRuntime.create(...)` for async WebGPU renderers), composable viewer rigs (`createCameraRig`, `createLightingRig`, `createEnvironmentRig`, `createObjectStore`, `createGizmoRig`, `createAnimationRig`, `createDisplayRig`, `createExplodeRig`, `createFrameLoop`), `createRenderer`.
+
+## 2. Six Anti-Hallucination Guardrails
+
+1. **Zero CSS shipped**: Never import `@scenio/scene-editor/style.css` — it does not exist. The host must size `<scene-editor>` (`display: block; width: 100%; height: 480px`).
+2. **`src` is read once on connect**: Changing the `src` attribute later is a deliberate no-op. In React/Vue, switch models via `key={url}` (remount) or use host-owned `await el.loadDocument(doc)`.
+3. **CustomEvents do NOT bubble**: All element CustomEvents use `{ bubbles: false, composed: false }`. Attach listeners directly to the `<scene-editor>` element, never on `window` or a parent container.
+4. **Always `await el.ready` before imperative calls**: Do not rely solely on `scene-ready` (it may fire before your listener attaches).
+5. **Do not call `setCameraTarget()` and `setCameraOrbit()` in the same tick**: Use `el.setViewState(view)` for atomic camera placement.
+6. **Objects reference `assetId`, never raw URLs**: Supply `el.assetResolver = { resolve: async (assetId) => urlOrHandle }` before loading a document. Use `ResolvedAssetHandle` (`{ url, formatHint?, release?() }`) when serving Blob/OPFS URLs.
+
+## 3. Minimal Copy-Paste Templates
+
+### A. Viewer (HTML attributes only)
+```html
+<script type="module">
+  import { defineSceneEditor } from "@scenio/scene-editor/element";
+  defineSceneEditor();
+</script>
+<scene-editor
+  src="/models/robot.glb"
+  style="display: block; width: 100%; height: 480px"
+  auto-rotate
+  camera-orbit="0deg 75deg 2m"
+  environment-image="neutral"
+  tone-mapping="neutral"
+  shadow-intensity="0.8"
+  decoder-cdn
+  alt="Robot"
+>
+  <img slot="poster" src="/poster.jpg" alt="" />
+  <div slot="error">Could not load the model</div>
+</scene-editor>
+```
+
+### B. Editor (Host-owned document + save/conflict)
+```ts
+import { defineSceneEditor, type SceneEditorElement } from "@scenio/scene-editor/element";
+defineSceneEditor();
+
+const el = document.querySelector("scene-editor")!;
+el.assetResolver = { resolve: async (id) => `/assets/${id}.glb` };
+await el.ready;
+await el.loadDocument(sceneJson); // schema v6 (v1-v5 auto-migrate)
+
+el.addEventListener("save-request", async ({ detail }) => {
+  const res = await fetch(`/api/scenes/${detail.document.sceneId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(detail.document),
+  });
+  if (res.ok) el.markSaved((await res.json()).revision);
+});
+el.addEventListener("history-change", ({ detail }) => {
+  saveBtn.disabled = !detail.dirty;
+});
+el.addEventListener("error", ({ detail }) => console.error(detail.code, detail.message));
+```
+
+### C. React 18/19 Wrapper Pattern
+```tsx
+import { useEffect, useRef } from "react";
+import { defineSceneEditor, type SceneEditorElement } from "@scenio/scene-editor/element";
+
+if (typeof window !== "undefined") defineSceneEditor();
+
+export function ModelViewer({ url }: { url: string }) {
+  const ref = useRef<SceneEditorElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onLoad = () => console.log("loaded");
+    el.addEventListener("load", onLoad);
+    return () => el.removeEventListener("load", onLoad);
+  }, [url]);
+  // `key={url}` ensures a clean connect when `url` changes (`src` is read once).
+  return <scene-editor key={url} ref={ref} src={url} style={{ display: "block", height: 480 }} />;
+}
+```
+
+### D. Headless (Node / Custom UI, zero DOM, zero three)
+```ts
+import { createSceneEditor, createEmptyDocument, FakeRuntime } from "@scenio/scene-editor";
+
+const editor = createSceneEditor({ runtime: new FakeRuntime() });
+await editor.loadDocument(createEmptyDocument({ sceneId: "demo" }));
+await editor.addObject({
+  id: "box-1",
+  type: "primitive",
+  name: "Box",
+  primitive: "box",
+  position: [0, 0.5, 0],
+  rotation: [0, 0, 0],
+  scale: [1, 1, 1],
+});
+editor.undo();
+```
+
+### E. Custom Procedural Node + `onFrame`
+```ts
+import * as THREE from "three";
+await el.ready;
+el.registerObjectFactory("spinner", () => new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+await el.loadDocument({
+  ...createEmptyDocument({ sceneId: "custom" }),
+  objects: [{ id: "s1", type: "custom", name: "Spinner", factory: "spinner", position: [0, 1, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }],
+});
+const stop = el.onFrame(({ delta }) => { /* runs only while subscribed */ });
+```
+
+## 4. Key Element Surface
+- **Mode & Editing**: `mode` (`viewer`|`editor`), `keyboard-shortcuts` (`auto`|`none`), `transform-space` (`world`|`local`), `setTransformMode("translate"|"rotate"|"scale")`, `setTransformSnap()`, `selectObject()`, `addObject()`, `removeObject()`, `reparent()`, `setMaterial()`, `cloneObject()`, `applyTransform()`, `applyBatchTransform()`, `undo()`, `redo()`, `canUndo`, `canRedo`, `requestSave()`, `markSaved()`.
+- **Viewer & Playback**: `src`, `src-format`, `decoder-path`, `decoder-cdn`, `camera-orbit`, `camera-target`, `field-of-view`, `auto-rotate`, `environment-image`, `skybox-image`, `tone-mapping`, `exposure`, `display-mode`, `explode`, `shadow-intensity`, `shadow-softness`, `instancing`, `variant-name`, `camera-name`, `animation-name`, `autoplay`, `play()`, `pause()`, `duration`, `currentTime`, `smoothViewTo()`.
+- **Files & Export**: `loadFiles(files)` (`.glb`/`.gltf`/`.obj`/`.stl`), `exportDocument({ format })`, `toBlob()`, `toDataURL()`, `exporting`.
+- **Events**: `scene-ready`, `load`, `progress`, `error`, `selection-change`, `history-change`, `view-change`, `view-changing`, `camera-change`, `save-request`, `play`, `pause`, `loop`, `finished`, `variant-change`, `visibility-change`, `hotspot-visibility`, `poster-dismissed`, `capability-degraded`.
+- **Slots**: `poster`, `progress-bar`, `error`, `hotspot-*` (with `data-position` and optional `data-normal`).
+
+For full type signatures, see `API.md` and `custom-elements.json` in this package.
