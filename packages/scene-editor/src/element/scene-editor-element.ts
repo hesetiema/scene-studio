@@ -23,6 +23,7 @@ import {
   resolvedAssetUrl,
   type AssetResolver,
 } from "../assets/resolver-asset-loader";
+import { assetFormatHint } from "../assets/format";
 import { AssetCache } from "../assets/asset-cache";
 import type {
   GltfDecoders,
@@ -304,13 +305,18 @@ function transformSpaceFrom(value: string | null): TransformSpace {
   return value?.trim().toLowerCase() === "local" ? "local" : "world";
 }
 
+const SSRSafeHTMLElement: typeof HTMLElement =
+  typeof HTMLElement !== "undefined"
+    ? HTMLElement
+    : (class {} as unknown as typeof HTMLElement);
+
 /**
  * Thin DOM shell (0.2): owns the canvas, viewport wiring (click-select, resize,
  * keyboard focus domain) and CustomEvent bridging. All editing logic lives in
  * the headless facade (`createSceneEditor`), so element and headless hosts share
  * one implementation of documents, history, selection, plugins and key semantics.
  */
-export class SceneEditorElement extends HTMLElement {
+export class SceneEditorElement extends SSRSafeHTMLElement {
   /** Injectable seam for tests; defaults to real ThreeRuntime (D1). */
   static runtimeFactory: SceneEditorRuntimeFactory = (canvas, options) => {
     const assetCache = options?.assetResolver
@@ -407,6 +413,18 @@ export class SceneEditorElement extends HTMLElement {
 
   /** Host-provided asset resolution — set before connect/ready. */
   assetResolver: AssetResolver | null = null;
+
+  /**
+   * Optional per-instance runtime factory. When set before the element connects,
+   * overrides the static `SceneEditorElement.runtimeFactory` for this element only.
+   */
+  get runtimeFactory(): SceneEditorRuntimeFactory | null {
+    return this.#runtimeFactory;
+  }
+
+  set runtimeFactory(factory: SceneEditorRuntimeFactory | null) {
+    this.#runtimeFactory = factory ?? null;
+  }
 
   /**
    * Optional decoders (D16). Assign the instance, not a path — three wants a
@@ -538,6 +556,7 @@ export class SceneEditorElement extends HTMLElement {
   #dracoLoader: unknown = null;
   #ktx2Loader: unknown = null;
   #meshoptDecoder: unknown = null;
+  #runtimeFactory: SceneEditorRuntimeFactory | null = null;
   /**
    * Decoders assembled from `decoder-path` / `decoder-cdn`. `null` when neither
    * attribute is set — the default stays "no decoders, no extra requests".
@@ -572,6 +591,7 @@ export class SceneEditorElement extends HTMLElement {
   #resizeObserver: ResizeObserver | null = null;
   #wasDisconnected = false;
   readonly #pendingPlugins: SceneEditorPlugin[] = [];
+  readonly #registeredPlugins: SceneEditorPlugin[] = [];
 
   /* ------------------------------------------------------------- slots ---- */
   /**
@@ -825,7 +845,9 @@ export class SceneEditorElement extends HTMLElement {
     this.#activeClipName = null;
     this.#explicitPause = false;
     this.#warnedSrcChange = false;
-    this.#pendingPlugins.length = 0;
+    // Preserve host-registered plugins across disconnect/reconnect (e.g. React
+    // StrictMode double-mount) so the next `#init()` re-installs them cleanly.
+    this.#pendingPlugins.splice(0, this.#pendingPlugins.length, ...this.#registeredPlugins);
     this.#contentLoaded = false;
     this.#slots.reset();
     this.#attrs.reset();
@@ -860,13 +882,21 @@ export class SceneEditorElement extends HTMLElement {
         throw new SceneEditorError(SceneErrorCode.Lifecycle, `Duplicate plugin id: ${plugin.id}`);
       }
       this.#pendingPlugins.push(plugin);
+      if (!this.#registeredPlugins.some((p) => p.id === plugin.id)) {
+        this.#registeredPlugins.push(plugin);
+      }
       return;
     }
     editor.use(plugin);
+    if (!this.#registeredPlugins.some((p) => p.id === plugin.id)) {
+      this.#registeredPlugins.push(plugin);
+    }
   }
 
   /** Uninstall a plugin by id; runs its uninstall + disposers. */
   unuse(id: string): void {
+    const regIdx = this.#registeredPlugins.findIndex((p) => p.id === id);
+    if (regIdx >= 0) this.#registeredPlugins.splice(regIdx, 1);
     const idx = this.#pendingPlugins.findIndex((p) => p.id === id);
     if (idx >= 0) {
       this.#pendingPlugins.splice(idx, 1);
@@ -900,12 +930,16 @@ export class SceneEditorElement extends HTMLElement {
       // A host document may reference compressed assets too (the studio's own
       // import path does), so the same bundle is resolved here.
       await this.#prepareDecoders();
+      if (this.#editor !== editor) return;
       await editor.loadDocument(doc);
+      if (this.#editor !== editor) return;
       // Same reason as the `src` path: the document's `view` lands after the
       // `load` event, so display-only attributes are re-asserted afterwards.
       this.#attrs.reassertDisplaySettings();
     } finally {
-      this.#slots.setLoading(false);
+      if (this.#editor === editor) {
+        this.#slots.setLoading(false);
+      }
       performance.mark("scene-editor:load:end");
       try {
         performance.measure("scene-editor:load", "scene-editor:load:start", "scene-editor:load:end");
@@ -1086,6 +1120,12 @@ export class SceneEditorElement extends HTMLElement {
     this.#requireEditor().applyBatchTransform(transforms);
   }
 
+  /** Switch gizmo transform mode (`"translate"`, `"rotate"`, or `"scale"`). */
+  setTransformMode(mode: "translate" | "rotate" | "scale"): void {
+    if (this.#gate.exporting) return;
+    this.#editor?.runtime.setTransformMode?.(mode);
+  }
+
   /** Gizmo coordinate space (`"world"` default, or `"local"`). Mirrors `transform-space`. */
   get transformSpace(): TransformSpace {
     return transformSpaceFrom(this.getAttribute("transform-space"));
@@ -1149,14 +1189,37 @@ export class SceneEditorElement extends HTMLElement {
     return this.#requireEditor().cloneObject(id, options);
   }
 
-  undo(): void {
-    this.#assertNotExporting("undo");
-    this.#requireEditor().undo();
+  /** True when the undo stack has at least one command. */
+  get canUndo(): boolean {
+    return this.#requireEditor().canUndo;
   }
 
-  redo(): void {
+  /** True when the redo stack has at least one command. */
+  get canRedo(): boolean {
+    return this.#requireEditor().canRedo;
+  }
+
+  /** Undo the last command. Returns `true` if a command was undone. */
+  undo(): boolean {
+    this.#assertNotExporting("undo");
+    return this.#requireEditor().undo();
+  }
+
+  /** Redo the last undone command. Returns `true` if a command was redone. */
+  redo(): boolean {
     this.#assertNotExporting("redo");
-    this.#requireEditor().redo();
+    return this.#requireEditor().redo();
+  }
+
+  /** Duration of the active animation clip in seconds (`0` when no clip is active). */
+  get duration(): number {
+    return this.#editor?.runtime.animationDuration ?? 0;
+  }
+
+  /** Smoothly ease the camera to a target view pose without writing to the document. */
+  smoothViewTo(view: ViewState["camera"], decayMs = 200): void {
+    if (this.#gate.exporting) return;
+    this.#editor?.runtime.smoothViewTo?.(view, decayMs);
   }
 
   clearSelection(): void {
@@ -1367,6 +1430,15 @@ export class SceneEditorElement extends HTMLElement {
         }
         const src = this.src;
         if (!src) throw new Error("src is no longer set");
+        const explicitFormat = this.getAttribute("src-format")?.trim();
+        if (explicitFormat) {
+          return { url: src, formatHint: explicitFormat };
+        }
+        // Extensionless URLs (blob: URLs, signed S3/API endpoints) default to glb
+        // on the declarative `src` path so consumers don't hit an opaque format error.
+        if (assetFormatHint(src) === null) {
+          return { url: src, formatHint: "glb" };
+        }
         return src;
       },
     };
@@ -1469,7 +1541,9 @@ export class SceneEditorElement extends HTMLElement {
       // Decoders first: a Draco/KTX2/Meshopt asset cannot even parse without
       // them, and the loader reads them synchronously once the load starts.
       await this.#prepareDecoders();
+      if (this.#editor !== editor) return;
       await editor.loadDocument(doc);
+      if (this.#editor !== editor) return;
       // Viewer framing (model-viewer parity); a plain fit is the fallback.
       // Nothing mounted means nothing to frame — framing an empty scene would
       // park the camera at the origin for the next successful load.
@@ -1487,10 +1561,12 @@ export class SceneEditorElement extends HTMLElement {
       // The facade already emitted `error`; swallowing keeps the
       // fire-and-forget call site free of unhandled rejections.
     } finally {
-      // Release the held `load` once the last overlapping load is framed.
-      this.#pendingSrcLoads = Math.max(0, this.#pendingSrcLoads - 1);
-      if (this.#pendingSrcLoads === 0) this.#flushDeferredLoad();
-      this.#slots.setLoading(false);
+      if (this.#editor === editor) {
+        // Release the held `load` once the last overlapping load is framed.
+        this.#pendingSrcLoads = Math.max(0, this.#pendingSrcLoads - 1);
+        if (this.#pendingSrcLoads === 0) this.#flushDeferredLoad();
+        this.#slots.setLoading(false);
+      }
     }
   }
 
@@ -1866,7 +1942,8 @@ export class SceneEditorElement extends HTMLElement {
     const environmentPreset = this.#attrs.environmentPreset();
     const interactive = this.mode === "editor";
     const instancing = this.instancing;
-    const runtime = SceneEditorElement.runtimeFactory(canvas, {
+    const factory = this.#runtimeFactory ?? SceneEditorElement.runtimeFactory;
+    const runtime = factory(canvas, {
       assetResolver,
       environmentPreset,
       interactive,
@@ -2004,14 +2081,22 @@ export class SceneEditorElement extends HTMLElement {
     }
 
     // One TransformControls drag → one undoable command (D15 / P2-T6).
-    runtime.events.on("transform-commit", ({ id, from, to }) => {
+    const offTransform = runtime.events.on("transform-commit", ({ id, from, to }) => {
       if (this.#gate.exporting) return;
       editor.applyTransform(id, from, to);
     });
-    runtime.events.on("batch-transform-commit", ({ transforms }) => {
+    const offBatchTransform = runtime.events.on("batch-transform-commit", ({ transforms }) => {
       if (this.#gate.exporting) return;
       editor.applyBatchTransform(transforms);
     });
+    signal.addEventListener(
+      "abort",
+      () => {
+        offTransform();
+        offBatchTransform();
+      },
+      { once: true },
+    );
 
     // Keys are input too: the focus domain, the editor commands and the camera
     // fallbacks all live in `#onKeyDown`.
@@ -2321,13 +2406,19 @@ export class SceneEditorElement extends HTMLElement {
   }
 
   // Typed listener surface: `el.addEventListener("view-change", e => e.detail.view)`
-  // without casts. Falls back to the standard signature for anything else.
+  // without casts. Preserves standard `HTMLElementEventMap` typing and falls back
+  // to the generic DOM signature for arbitrary custom events.
   addEventListener<K extends keyof SceneEditorElementEventMap>(
     type: K,
     listener: (
       this: SceneEditorElement,
       event: CustomEvent<SceneEditorElementEventMap[K]>,
     ) => void,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  addEventListener<K extends keyof HTMLElementEventMap>(
+    type: K,
+    listener: (this: SceneEditorElement, event: HTMLElementEventMap[K]) => unknown,
     options?: boolean | AddEventListenerOptions,
   ): void;
   addEventListener(
@@ -2345,5 +2436,39 @@ export class SceneEditorElement extends HTMLElement {
     options?: boolean | AddEventListenerOptions,
   ): void {
     super.addEventListener(type, listener as EventListenerOrEventListenerObject, options);
+  }
+
+  removeEventListener<K extends keyof SceneEditorElementEventMap>(
+    type: K,
+    listener: (
+      this: SceneEditorElement,
+      event: CustomEvent<SceneEditorElementEventMap[K]>,
+    ) => void,
+    options?: boolean | EventListenerOptions,
+  ): void;
+  removeEventListener<K extends keyof HTMLElementEventMap>(
+    type: K,
+    listener: (this: SceneEditorElement, event: HTMLElementEventMap[K]) => unknown,
+    options?: boolean | EventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: string,
+    listener:
+      | ((this: SceneEditorElement, event: never) => void)
+      | EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ): void {
+    super.removeEventListener(type, listener as EventListenerOrEventListenerObject, options);
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "scene-editor": SceneEditorElement;
   }
 }

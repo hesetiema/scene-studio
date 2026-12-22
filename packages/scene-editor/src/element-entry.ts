@@ -1,3 +1,9 @@
+/**
+ * `@scenio/scene-editor/element` — the `<scene-editor>` custom element.
+ * ships no CSS: size and position the element from the host. Safe to import
+ * during SSR (no `HTMLElement` / `customElements` at module scope); call
+ * `defineSceneEditor()` in the browser before using the `<scene-editor>` tag.
+ */
 export { defineSceneEditor } from "./element/register";
 export {
   SceneEditorElement,
@@ -8,6 +14,9 @@ export {
   type HotspotData,
   type HotspotVector,
   type KeyboardShortcutsMode,
+  type RuntimeFactoryOptions,
+  type SceneEditorMode,
+  type SceneEditorRuntimeFactory,
   type SceneExportOptions,
   type SessionPhase,
   type VisibilityObserver,

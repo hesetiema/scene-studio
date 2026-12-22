@@ -407,6 +407,8 @@ export interface InteractionRuntimePort {
    * without authoring chrome ignore it.
    */
   setInteractive?(interactive: boolean): void;
+  /** Switch gizmo transform mode (`"translate"` | `"rotate"` | `"scale"`). */
+  setTransformMode?(mode: "translate" | "rotate" | "scale"): void;
   /** Current gizmo coordinate space (`"world"` default). */
   readonly transformSpace?: TransformSpace;
   /** Switch gizmo coordinate space (`"world"` or `"local"`). */

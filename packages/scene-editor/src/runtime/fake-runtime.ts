@@ -53,6 +53,7 @@ export class FakeRuntime implements RuntimeContract {
     setSkyboxImage: [] as Array<{ url: string | null; asEnvironment: boolean }>,
     frameViewer: 0,
     setInteractive: [] as boolean[],
+    setTransformMode: [] as Array<"translate" | "rotate" | "scale">,
     setTransformSpace: [] as TransformSpace[],
     setTransformSnap: [] as TransformSnap[],
     setInstancing: [] as boolean[],
@@ -179,6 +180,11 @@ export class FakeRuntime implements RuntimeContract {
   /** Authoring chrome on/off (the element drives this from `mode`). */
   setInteractive(interactive: boolean): void {
     this.calls.setInteractive.push(interactive);
+  }
+
+  /** Switch gizmo transform mode (`"translate"` | `"rotate"` | `"scale"`). */
+  setTransformMode(mode: "translate" | "rotate" | "scale"): void {
+    this.calls.setTransformMode.push(mode);
   }
 
   /** Draw-call batching on/off (the element drives this from `instancing`). */
