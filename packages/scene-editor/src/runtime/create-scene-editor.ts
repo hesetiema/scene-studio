@@ -167,6 +167,14 @@ export interface SceneEditor {
 
   /** First-class entry for host-defined undoable actions (compare: PC history.add). */
   executeCommand(command: Command): void;
+  /**
+   * Run `task` as an atomic, reversible scope over document commands, view and
+   * selection. Commands inside never merge with earlier commands; `tx.rollback()`
+   * or a throw undoes everything the scope changed and restores history
+   * metadata (redo stack, dirty flag) exactly. On success its commands remain
+   * as ordinary undo steps.
+   */
+  runInTransaction<T>(task: (tx: { rollback(): void }) => Promise<T> | T): Promise<T>;
   undo(): boolean;
   redo(): boolean;
 
@@ -416,6 +424,13 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
   executeCommand(command: Command): void {
     this.#assertLive();
     this.#controller.executeCommand(command);
+  }
+
+  async runInTransaction<T>(
+    task: (tx: { rollback(): void }) => Promise<T> | T,
+  ): Promise<T> {
+    this.#assertLive();
+    return this.#controller.runInTransaction(task);
   }
 
   undo(): boolean {

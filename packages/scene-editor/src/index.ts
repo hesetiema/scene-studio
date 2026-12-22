@@ -99,7 +99,12 @@ export type {
   PluginContext,
   PluginEditorApi,
 } from "./plugins/plugin";
-export { CommandHistory, type Command, type HistoryState } from "./core/history/command-history";
+export {
+  CommandHistory,
+  type Command,
+  type HistoryCheckpoint,
+  type HistoryState,
+} from "./core/history/command-history";
 export { TransformCommand } from "./core/commands/transform-command";
 export {
   BatchTransformCommand,
@@ -118,6 +123,17 @@ export { handleEditorKeyCommand, type KeyboardLike } from "./runtime/keyboard";
 export { FakeRuntime } from "./runtime/fake-runtime";
 export { DisposerStack } from "./runtime/disposer-stack";
 export { LatestTaskGuard, type LatestTaskLease } from "./runtime/latest-task-guard";
+export {
+  createSceneToolExecutor,
+  SCENE_TOOL_DEFINITIONS,
+  type SceneToolCall,
+  type SceneToolDefinition,
+  type SceneToolExecutor,
+  type SceneToolExecutorOptions,
+  type SceneToolName,
+  type SceneToolResult,
+  type SceneToolTransactionResult,
+} from "./runtime/agent-tools";
 export { SelectionManager } from "./runtime/selection-manager";
 export { TypedEventBus } from "./runtime/typed-event-bus";
 export type {

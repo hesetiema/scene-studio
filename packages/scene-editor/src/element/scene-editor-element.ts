@@ -43,6 +43,11 @@ import {
   type SceneEditor,
   type SceneEditorElementEventMap,
 } from "../runtime/create-scene-editor";
+import {
+  createSceneToolExecutor,
+  type SceneToolExecutor,
+  type SceneToolExecutorOptions,
+} from "../runtime/agent-tools";
 import { createSrcDocument, SRC_ASSET_ID } from "./src-document";
 import { createDocumentFromAsset } from "../core/document/create";
 import { createPreviewViewState } from "../core/document/default-view";
@@ -1319,6 +1324,14 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
       throw new SceneEditorError(SceneErrorCode.Lifecycle, "Runtime does not support capture");
     }
     return runtime.toBlob(type, quality);
+  }
+
+  /**
+   * Create a structured, Zod-validated AI/Agent tool executor bound to this
+   * element's underlying `SceneEditor` (for MCP servers or LLM function calling).
+   */
+  createToolExecutor(options?: SceneToolExecutorOptions): SceneToolExecutor {
+    return createSceneToolExecutor(this.#requireEditor(), options);
   }
 
   /**

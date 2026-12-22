@@ -157,3 +157,79 @@ describe("CommandHistory view dirty (D22)", () => {
     expect(history.dirty).toBe(true);
   });
 });
+
+describe("CommandHistory transactions", () => {
+  it("rolls back commands added in scope and restores clean/dirty metadata", () => {
+    const history = new CommandHistory();
+    const log: string[] = [];
+    const make = (label: string): { label: string; execute: () => void; undo: () => void } => ({
+      label,
+      execute: () => log.push(`+${label}`),
+      undo: () => log.push(`-${label}`),
+    });
+
+    history.execute(make("a"));
+    history.markClean();
+    const checkpoint = history.beginTransaction();
+    history.execute(make("b"));
+    history.execute(make("c"));
+    expect(history.canUndo).toBe(true);
+    expect(history.dirty).toBe(true);
+
+    history.rollbackTransaction(checkpoint);
+    expect(log).toEqual(["+a", "+b", "+c", "-c", "-b"]);
+    expect(history.canUndo).toBe(true);
+    expect(history.canRedo).toBe(false);
+    expect(history.dirty).toBe(false);
+  });
+
+  it("blocks merging into a pre-scope command but still merges inside the scope", () => {
+    const applied: number[] = [];
+    const apply = (_id: string, t: Transform) => {
+      applied.push(t.position[0]);
+    };
+    const t = (x: number): Transform => ({
+      position: [x, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    });
+    const history = new CommandHistory();
+    history.execute(new TransformCommand("o", t(0), t(1), apply, 1000));
+
+    const checkpoint = history.beginTransaction();
+    history.execute(new TransformCommand("o", t(1), t(2), apply, 1100));
+    history.execute(new TransformCommand("o", t(2), t(3), apply, 1200));
+
+    history.rollbackTransaction(checkpoint);
+    // Both in-scope transforms merged into one step and roll back to t(1) only.
+    expect(applied).toEqual([1, 2, 3, 1]);
+    expect(history.canUndo).toBe(true);
+    // The pre-scope command still owns the original `from` (t(0)).
+    history.undo();
+    expect(applied).toEqual([1, 2, 3, 1, 0]);
+    expect(history.canUndo).toBe(false);
+  });
+
+  it("commit keeps in-scope commands on the normal history stack", () => {
+    const history = new CommandHistory();
+    let value = 0;
+    const make = (next: number) => ({
+      label: "set",
+      execute: () => {
+        value = next;
+      },
+      undo: () => {
+        value = 0;
+      },
+    });
+    const checkpoint = history.beginTransaction();
+    history.execute(make(5));
+    history.commitTransaction();
+    expect(value).toBe(5);
+    expect(history.canUndo).toBe(true);
+    expect(history.dirty).toBe(true);
+    history.undo();
+    expect(value).toBe(0);
+    expect(checkpoint.undoDepth).toBe(0);
+  });
+});

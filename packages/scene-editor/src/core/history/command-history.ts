@@ -21,6 +21,18 @@ export interface HistoryState {
   lastCommand?: string;
 }
 
+/**
+ * Snapshot returned by {@link CommandHistory.beginTransaction} for
+ * {@link CommandHistory.rollbackTransaction}. Opaque to callers.
+ */
+export interface HistoryCheckpoint {
+  readonly undoDepth: number;
+  readonly redoStack: readonly Command[];
+  readonly cleanIndex: number;
+  readonly externalDirty: boolean;
+  readonly lastCommand: string | undefined;
+}
+
 export class CommandHistory {
   #undoStack: Command[] = [];
   #redoStack: Command[] = [];
@@ -29,6 +41,13 @@ export class CommandHistory {
   /** True when state changed outside the command stack (e.g. camera, D22). */
   #externalDirty = false;
   #lastCommand: string | undefined;
+  /**
+   * Undo-stack depth sealed by an open transaction, or null when none is open.
+   * Commands executed inside a transaction may merge with each other, but never
+   * with a command that was already on the stack: absorbing into a pre-scope
+   * command would mutate history the rollback is not allowed to undo.
+   */
+  #txBarrier: number | null = null;
 
   constructor(private readonly onChange?: (state: HistoryState) => void) {}
 
@@ -79,7 +98,9 @@ export class CommandHistory {
     // Never merge across a save point: merging into the saved command would
     // keep `#undoStack.length === #cleanIndex` (`dirty === false`) and make
     // undo skip past the saved state.
+    const atScopeStart = this.#txBarrier !== null && this.#undoStack.length === this.#txBarrier;
     if (
+      !atScopeStart &&
       this.#undoStack.length !== this.#cleanIndex &&
       top !== undefined &&
       top !== command &&
@@ -116,6 +137,53 @@ export class CommandHistory {
     this.#lastCommand = command.label;
     this.#notify();
     return true;
+  }
+
+  /**
+   * Open an atomic scope over history and return its checkpoint.
+   *
+   * Commands executed after this call never merge with commands that were
+   * already on the undo stack; `rollbackTransaction(checkpoint)` undoes every
+   * command added in the scope (including commands merged with each other
+   * inside it) and restores the redo stack, clean pointer, dirty flag and
+   * `lastCommand` exactly as they were.
+   */
+  beginTransaction(): HistoryCheckpoint {
+    if (this.#txBarrier !== null) {
+      throw new Error("CommandHistory: nested transactions are not supported");
+    }
+    this.#txBarrier = this.#undoStack.length;
+    return {
+      undoDepth: this.#undoStack.length,
+      redoStack: [...this.#redoStack],
+      cleanIndex: this.#cleanIndex,
+      externalDirty: this.#externalDirty,
+      lastCommand: this.#lastCommand,
+    };
+  }
+
+  /** Close a transaction scope without rolling back its commands. */
+  commitTransaction(): void {
+    this.#txBarrier = null;
+  }
+
+  /**
+   * Undo everything added since `checkpoint` and restore the history metadata
+   * captured at `beginTransaction()`. Commands that existed before the scope
+   * are never touched (the barrier prevented merging into them).
+   */
+  rollbackTransaction(checkpoint: HistoryCheckpoint): void {
+    while (this.#undoStack.length > checkpoint.undoDepth) {
+      const command = this.#undoStack.pop();
+      if (!command) break;
+      command.undo();
+    }
+    this.#redoStack = [...checkpoint.redoStack];
+    this.#cleanIndex = checkpoint.cleanIndex;
+    this.#externalDirty = checkpoint.externalDirty;
+    this.#lastCommand = checkpoint.lastCommand;
+    this.#txBarrier = null;
+    this.#notify();
   }
 
   /** Anchor the clean point at the current undo depth (after host save). */

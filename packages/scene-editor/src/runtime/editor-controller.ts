@@ -1,4 +1,8 @@
-import { CommandHistory, type Command } from "../core/history/command-history";
+import {
+  CommandHistory,
+  type Command,
+  type HistoryCheckpoint,
+} from "../core/history/command-history";
 import { TransformCommand } from "../core/commands/transform-command";
 import { BatchTransformCommand } from "../core/commands/batch-transform-command";
 import { AddObjectCommand } from "../core/commands/add-object-command";
@@ -62,6 +66,11 @@ function collectSubtree(objects: readonly SceneObjectDTO[], rootId: string): Rem
   // Topological (root-first) order: mounting/cloning needs parents before
   // children, and unmounting walks in reverse (children before parents).
   return removed;
+}
+
+/** Structural equality for the small plain-JSON slices (view/selection restore). */
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /**
@@ -442,6 +451,64 @@ export class EditorController {
     }
 
     this.history.execute(new SetMaterialCommand(id, object.material, next, this.#ops));
+  }
+
+  /**
+   * Run `task` as an atomic, reversible scope over document commands, view and
+   * selection.
+   *
+   * Commands executed inside never merge with commands that were already on
+   * the undo stack. Calling `tx.rollback()` (or throwing) undoes every command
+   * added in scope, restores the redo stack, clean pointer and dirty flag
+   * exactly as they were, and puts the view and selection back. On success the
+   * scope's commands stay on the stack as ordinary (individually) undoable steps.
+   */
+  async runInTransaction<T>(
+    task: (tx: { rollback(): void }) => Promise<T> | T,
+  ): Promise<T> {
+    const initialView = this.getViewState();
+    const initialSelection = [...this.selection.ids];
+    const checkpoint = this.history.beginTransaction();
+    let rollbackRequested = false;
+    const tx = {
+      rollback: (): void => {
+        rollbackRequested = true;
+      },
+    };
+    try {
+      const result = await task(tx);
+      if (rollbackRequested) {
+        this.#rollbackTransaction(checkpoint, initialView, initialSelection);
+      } else {
+        this.history.commitTransaction();
+      }
+      return result;
+    } catch (err) {
+      this.#rollbackTransaction(checkpoint, initialView, initialSelection);
+      throw err;
+    }
+  }
+
+  #rollbackTransaction(
+    checkpoint: HistoryCheckpoint,
+    initialView: ViewState,
+    initialSelection: readonly string[],
+  ): void {
+    this.history.rollbackTransaction(checkpoint);
+    if (
+      this.#doc &&
+      (!sameJson(this.getViewState(), initialView) || !sameJson(this.#doc.view, initialView))
+    ) {
+      this.setViewState(initialView);
+    }
+    const current = this.selection.ids;
+    const selectionChanged =
+      current.length !== initialSelection.length ||
+      current.some((id, index) => id !== initialSelection[index]);
+    if (selectionChanged) this.select([...initialSelection]);
+    // `setViewState` recomputes view-dirty against the clean snapshot; put the
+    // exact pre-scope flag back so rollback restores `dirty` bit-for-bit.
+    this.history.setExternalDirty(checkpoint.externalDirty);
   }
 
   undo(): boolean {
