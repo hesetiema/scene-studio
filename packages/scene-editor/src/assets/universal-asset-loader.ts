@@ -1,12 +1,15 @@
-import * as THREE from "three";
+import type * as THREE from "three";
 import { AssetError, AssetErrorCode } from "./asset-error";
 import { disposeAssetScene } from "./asset-dispose";
-import { assetFormatHint } from "./format";
+import {
+  UNIVERSAL_SUPPORTED_FORMATS,
+  detectFormatFromUrl,
+  type Supported3DFormat,
+} from "./format";
 import { collectMaterialVariants } from "./material-variants";
 import type { LoadedAsset } from "./asset-cache";
 
-export const UNIVERSAL_SUPPORTED_FORMATS = ["glb", "gltf", "obj", "stl"] as const;
-export type Supported3DFormat = (typeof UNIVERSAL_SUPPORTED_FORMATS)[number];
+export { UNIVERSAL_SUPPORTED_FORMATS, detectFormatFromUrl, type Supported3DFormat };
 
 export interface ModelMetadata {
   vertexCount: number;
@@ -24,6 +27,15 @@ export function inspectModel(object: THREE.Object3D): ModelMetadata {
   let triangleCount = 0;
   let meshCount = 0;
 
+  object.updateMatrixWorld?.(true);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
   object.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
       meshCount++;
@@ -38,36 +50,50 @@ export function inspectModel(object: THREE.Object3D): ModelMetadata {
         if (geom.attributes.position) {
           vertexCount += geom.attributes.position.count;
         }
+        if (!geom.boundingBox) geom.computeBoundingBox();
+        const bb = geom.boundingBox;
+        const m = mesh.matrixWorld?.elements;
+        if (bb && m && m.length === 16) {
+          const xs = [bb.min.x, bb.max.x];
+          const ys = [bb.min.y, bb.max.y];
+          const zs = [bb.min.z, bb.max.z];
+          for (const x of xs) {
+            for (const y of ys) {
+              for (const z of zs) {
+                const wx = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
+                const wy = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;
+                const wz = m[2]! * x + m[6]! * y + m[10]! * z + m[14]!;
+                if (wx < minX) minX = wx;
+                if (wy < minY) minY = wy;
+                if (wz < minZ) minZ = wz;
+                if (wx > maxX) maxX = wx;
+                if (wy > maxY) maxY = wy;
+                if (wz > maxZ) maxZ = wz;
+              }
+            }
+          }
+        }
       }
     }
   });
 
-  const box = new THREE.Box3().setFromObject(object);
-  const size = box.getSize(new THREE.Vector3());
+  const hasBounds = Number.isFinite(minX);
+  const bMin: [number, number, number] = hasBounds ? [minX, minY, minZ] : [Infinity, Infinity, Infinity];
+  const bMax: [number, number, number] = hasBounds ? [maxX, maxY, maxZ] : [-Infinity, -Infinity, -Infinity];
+  const size: [number, number, number] = hasBounds
+    ? [maxX - minX, maxY - minY, maxZ - minZ]
+    : [0, 0, 0];
 
   return {
     vertexCount,
     triangleCount: Math.round(triangleCount),
     meshCount,
     boundingBox: {
-      min: [box.min.x, box.min.y, box.min.z],
-      max: [box.max.x, box.max.y, box.max.z],
-      size: [size.x, size.y, size.z],
+      min: bMin,
+      max: bMax,
+      size,
     },
   };
-}
-
-export function detectFormatFromUrl(url: string, assetId?: string): Supported3DFormat {
-  if (url.startsWith("data:model/gltf-binary") || url.startsWith("data:model/gltf+json")) {
-    return "glb";
-  }
-  // URL first, asset id second — Blob URLs (`loadFiles`) carry no extension,
-  // and a dotted path segment is not an extension.
-  const hint = assetFormatHint(url, assetId);
-  if (hint === "glb" || hint === "gltf" || hint === "obj" || hint === "stl") {
-    return hint;
-  }
-  return "glb";
 }
 
 export interface UniversalAssetLoaderOptions {
@@ -153,6 +179,7 @@ export function createUniversalAssetLoader(options: UniversalAssetLoaderOptions 
     }
 
     const format = detectFormatFromUrl(url, assetId);
+    const THREE = await import("three");
     let rootObject: THREE.Object3D;
     let animations: THREE.AnimationClip[] | undefined;
     /** Kept for KHR_materials_variants: three parses geometry, we read the JSON. */

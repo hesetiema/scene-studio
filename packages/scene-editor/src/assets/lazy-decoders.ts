@@ -1,4 +1,3 @@
-import { REVISION } from "three";
 import type { GltfDecoders } from "./gltf-asset-loader";
 
 /**
@@ -42,13 +41,16 @@ import type { GltfDecoders } from "./gltf-asset-loader";
  */
 export const DECODER_PAYLOAD_LAYOUT = "draco/gltf + basis";
 
+/** Peer-floor three revision used when `decoderCdn()` is called without an explicit version. */
+export const DEFAULT_THREE_REVISION = "186";
+
 /**
- * Default CDN base for `decoder-cdn`, pinned to the three version this build
- * was compiled against: decoder payloads are version-coupled (a r186 wrapper
- * against an r180 wasm is undefined behaviour), and jsDelivr serves the files
- * straight out of the npm package with permissive CORS.
+ * Default CDN base for `decoder-cdn`, pinned to the three peer-floor revision
+ * (`DEFAULT_THREE_REVISION` = `"186"`): decoder payloads are version-coupled
+ * (a r186 wrapper against an r180 wasm is undefined behaviour), and jsDelivr
+ * serves the files straight out of the npm package with permissive CORS.
  */
-export function decoderCdn(version: string = REVISION): string {
+export function decoderCdn(version: string = DEFAULT_THREE_REVISION): string {
   return `https://cdn.jsdelivr.net/npm/three@0.${version}.0/examples/jsm/libs/`;
 }
 

@@ -3,7 +3,7 @@ import {
   UNIVERSAL_SUPPORTED_FORMATS,
   detectFormatFromUrl,
   type Supported3DFormat,
-} from "./universal-asset-loader";
+} from "./format";
 
 export interface FileBundle {
   /** URL the asset loader should fetch — a Blob URL for the primary file. */

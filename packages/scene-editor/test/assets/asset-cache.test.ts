@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { AssetCache } from "../../src/assets/asset-cache";
 import { AssetError, AssetErrorCode } from "../../src/assets/asset-error";

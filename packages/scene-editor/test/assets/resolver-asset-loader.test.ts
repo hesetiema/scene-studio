@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import {
   createResolverAssetLoader,
@@ -327,5 +326,57 @@ describe("createResolverAssetLoader (AssetResolver contract)", () => {
     ];
     const _ok: _CheckPorts | null = null;
     expect(_ok).toBeNull();
+  });
+
+  it("loads .obj and .stl assets through lazy/injected loaders while preserving leases", async () => {
+    const releaseObj = vi.fn();
+    const objLoader = {
+      loadAsync: vi.fn(async (url: string) => ({
+        isObject3D: true,
+        uuid: `obj:${url}`,
+        clone: () => ({ isObject3D: true, uuid: `clone:obj:${url}` }),
+      })),
+      setWithCredentials: vi.fn(),
+    };
+    const loadObj = createResolverAssetLoader({
+      resolver: {
+        resolve: async () => ({
+          url: "blob:https://example.test/mesh-obj",
+          formatHint: "obj",
+          release: releaseObj,
+        }),
+      },
+      objLoader,
+      withCredentials: () => true,
+    });
+    const objAsset = await loadObj("upload-1/part.obj");
+    expect(objLoader.setWithCredentials).toHaveBeenCalledWith(true);
+    expect(objLoader.loadAsync).toHaveBeenCalledWith("blob:https://example.test/mesh-obj");
+    expect((objAsset.scene as { uuid: string }).uuid).toBe("obj:blob:https://example.test/mesh-obj");
+    objAsset.dispose?.();
+    expect(releaseObj).toHaveBeenCalledTimes(1);
+
+    const releaseStl = vi.fn();
+    const stlLoader = {
+      loadAsync: vi.fn(async (url: string) => ({
+        isObject3D: true,
+        uuid: `stl:${url}`,
+        clone: () => ({ isObject3D: true, uuid: `clone:stl:${url}` }),
+      })),
+    };
+    const loadStl = createResolverAssetLoader({
+      resolver: {
+        resolve: async () => ({
+          url: "blob:https://example.test/mesh-stl",
+          release: releaseStl,
+        }),
+      },
+      stlLoader,
+    });
+    const stlAsset = await loadStl("upload-2/bracket.stl");
+    expect(stlLoader.loadAsync).toHaveBeenCalledWith("blob:https://example.test/mesh-stl");
+    expect((stlAsset.scene as { uuid: string }).uuid).toBe("stl:blob:https://example.test/mesh-stl");
+    stlAsset.dispose?.();
+    expect(releaseStl).toHaveBeenCalledTimes(1);
   });
 });

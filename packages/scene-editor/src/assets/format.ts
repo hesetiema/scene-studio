@@ -1,3 +1,6 @@
+export const UNIVERSAL_SUPPORTED_FORMATS = ["glb", "gltf", "obj", "stl"] as const;
+export type Supported3DFormat = (typeof UNIVERSAL_SUPPORTED_FORMATS)[number];
+
 /**
  * Which format a loader should assume for a resolved URL.
  *
@@ -15,6 +18,17 @@ export function assetFormatHint(url: string, assetId?: string): string | null {
   const fromUrl = extensionOf(url);
   if (fromUrl) return fromUrl;
   return assetId ? extensionOf(assetId) : null;
+}
+
+export function detectFormatFromUrl(url: string, assetId?: string): Supported3DFormat {
+  if (url.startsWith("data:model/gltf-binary") || url.startsWith("data:model/gltf+json")) {
+    return "glb";
+  }
+  const hint = assetFormatHint(url, assetId);
+  if (hint === "glb" || hint === "gltf" || hint === "obj" || hint === "stl") {
+    return hint;
+  }
+  return "glb";
 }
 
 const EXTENSION_PATTERN = /^[a-z0-9]{1,8}$/;

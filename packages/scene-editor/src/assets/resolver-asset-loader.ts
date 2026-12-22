@@ -64,9 +64,21 @@ function createAbortError(assetId: string, signal: AbortSignal): AssetError {
   });
 }
 
+export interface MinimalObjLoader {
+  loadAsync(url: string, onProgress?: (event: ProgressEvent) => void): Promise<unknown>;
+  setWithCredentials?(value: boolean): unknown;
+}
+
+export interface MinimalStlLoader {
+  loadAsync(url: string, onProgress?: (event: ProgressEvent) => void): Promise<unknown>;
+  setWithCredentials?(value: boolean): unknown;
+}
+
 export interface ResolverAssetLoaderOptions {
   resolver: AssetResolver;
   gltfLoader?: MinimalGltfLoader;
+  objLoader?: MinimalObjLoader;
+  stlLoader?: MinimalStlLoader;
   dracoLoader?: unknown;
   ktx2Loader?: unknown;
   /**
@@ -142,7 +154,7 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
 
     // Explicit handle hint wins; otherwise check URL first, then asset id.
     const ext = explicitHint ?? assetFormatHint(url, assetId);
-    if (ext !== "glb" && ext !== "gltf") {
+    if (ext !== "glb" && ext !== "gltf" && ext !== "obj" && ext !== "stl") {
       releaseOnce();
       throw new AssetError(
         AssetErrorCode.UnsupportedFormat,
@@ -153,14 +165,62 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
 
     let sceneData: { scene: unknown; animations?: unknown[] };
     try {
-      if (!gltfLoader) throw new Error("gltfLoader not provided");
-      // Decoders can be assigned after this loader was built; re-apply each load.
-      applyGltfDecoders(gltfLoader, options.decoders?.());
-      // Same for credentials: the element reads its attribute at load time, so
-      // toggling `with-credentials` affects the next fetch without a rebuild.
       const credentials = options.withCredentials?.();
-      if (credentials !== undefined) gltfLoader.setWithCredentials?.(credentials);
-      sceneData = await loadGltfScene(gltfLoader, url, context?.onProgress);
+      if (ext === "obj") {
+        const loader =
+          options.objLoader ??
+          new (await import("three/examples/jsm/loaders/OBJLoader.js")).OBJLoader();
+        if (credentials !== undefined) loader.setWithCredentials?.(credentials);
+        const onProgress = context?.onProgress;
+        const loaded = onProgress
+          ? await loader.loadAsync(url, (ev) => {
+              onProgress({ loaded: ev.loaded, total: ev.total });
+            })
+          : await loader.loadAsync(url);
+        sceneData = { scene: loaded };
+      } else if (ext === "stl") {
+        const loader =
+          options.stlLoader ??
+          new (await import("three/examples/jsm/loaders/STLLoader.js")).STLLoader();
+        if (credentials !== undefined) loader.setWithCredentials?.(credentials);
+        const onProgress = context?.onProgress;
+        const loaded = onProgress
+          ? await loader.loadAsync(url, (ev) => {
+              onProgress({ loaded: ev.loaded, total: ev.total });
+            })
+          : await loader.loadAsync(url);
+        if (
+          loaded &&
+          typeof loaded === "object" &&
+          (loaded as { isObject3D?: boolean }).isObject3D
+        ) {
+          sceneData = { scene: loaded };
+        } else {
+          const THREE = await import("three");
+          const geometry = loaded as import("three").BufferGeometry;
+          geometry.computeVertexNormals?.();
+          const material = new THREE.MeshStandardMaterial({
+            color: 0xb0b8c4,
+            roughness: 0.55,
+            metalness: 0.1,
+          });
+          const mesh = new THREE.Mesh(geometry, material);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          const group = new THREE.Group();
+          group.name = "stl-root";
+          group.add(mesh);
+          sceneData = { scene: group };
+        }
+      } else {
+        if (!gltfLoader) throw new Error("gltfLoader not provided");
+        // Decoders can be assigned after this loader was built; re-apply each load.
+        applyGltfDecoders(gltfLoader, options.decoders?.());
+        // Same for credentials: the element reads its attribute at load time, so
+        // toggling `with-credentials` affects the next fetch without a rebuild.
+        if (credentials !== undefined) gltfLoader.setWithCredentials?.(credentials);
+        sceneData = await loadGltfScene(gltfLoader, url, context?.onProgress);
+      }
     } catch (cause) {
       releaseOnce();
       const hint = decoderHint(cause);
