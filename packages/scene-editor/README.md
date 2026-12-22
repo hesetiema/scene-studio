@@ -236,8 +236,8 @@ undoable. Full field-level signatures are in [API.md](https://github.com/hesetie
   `asset-unsupported-format`, `asset-disposed`.
 - **BIM / architecture loading is not here.** Revit floor geometry, FBX scene listings and outline
   helpers live in the playground (`apps/playground/src/vent/bim/`), because they serve one product. The
-  package keeps a single, format-agnostic surface: `.glb` / `.gltf` load through the built-in loader
-  (and `createUniversalAssetLoader` also supports `.obj` / `.stl`).
+  package keeps a single, format-agnostic surface: `createResolverAssetLoader` (behind `<scene-editor>`)
+  loads `.glb` / `.gltf` / `.obj` / `.stl`; `createUniversalAssetLoader` is deprecated.
 
 ### Entry points
 

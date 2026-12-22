@@ -20,6 +20,10 @@ The API may still evolve before `1.0.0`; starting at `1.0.0`, semver applies.
   - `LatestTaskGuard` async race guard, `webglcontextlost`/`webglcontextrestored` self-recovery in `ThreeRuntime`, `SessionGate` (`sessionPhase`) + `keyboard-shortcuts="auto|none"`, and unified `FrameLoop` + `RenderDirty` coalescing.
   - Full export locking (`el.exporting` / `data-exporting="true"`), static non-variant glTF instancing, and `BoxHelper` selection highlight.
 - **AI & IDE package metadata**: shipped `llms.txt` and `custom-elements.json` in the npm tarball.
+- **Business 3D plugins & post-processing hook (`./three`)**: added `createClippingPlugin`, `createMeasurePlugin`, `createAnnotationPlugin`, and `ThreeRuntime.setCustomRender()` / `RenderLoop.setCustomRender()` for `EffectComposer` integration.
+- **AI / Agent native 3D scene protocol (`.` & `./element`)**: added `SCENE_TOOL_DEFINITIONS` (12 JSON-Schema tools), `createSceneToolExecutor(editor)`, and `el.createToolExecutor()`.
+- **Unified asset loader**: converged optional `normalize`, `targetSize`, and `inspectMetadata` into `createResolverAssetLoader` (marking `createUniversalAssetLoader` `@deprecated`).
+- **Cookbook**: added `docs/RECIPES.md` covering business plugins, `EffectComposer`, MCP/AI tool wiring, and React/Vue/Next.js wrappers.
 
 ### Fixed
 - **True SSR safety**: `@scenio/scene-editor/element` no longer throws `ReferenceError: HTMLElement is not defined` during SSR evaluation, and `defineSceneEditor()` guards `typeof customElements === "undefined"`.

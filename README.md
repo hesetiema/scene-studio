@@ -191,6 +191,8 @@ Next: see [TODOS.md](TODOS.md) for the prioritised viewer gaps, editing gaps and
 | Document | Language | Covers |
 |---|---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 简体中文 | Layers, design decisions, highlights, measured benchmarks |
+| [docs/RECIPES.md](docs/RECIPES.md) | 简体中文 | Business plugins (clipping/measure/annotations), `EffectComposer`, AI Agent/MCP tools, React/Vue wrappers |
+| [CHANGELOG.md](CHANGELOG.md) | English | Version-by-version release notes |
 | [README.md](README.md) / [README.zh-CN.md](README.zh-CN.md) | EN / 中文 | Project overview, development, gates, release |
 | [packages/scene-editor/README.md](packages/scene-editor/README.md) | English | Install, viewer + editor usage, document model, assets, plugins |
 | [packages/scene-editor/README.zh-CN.md](packages/scene-editor/README.zh-CN.md) | 简体中文 | Quick start and core concepts |

@@ -3,9 +3,7 @@
 Version: `0.9.0`. Types are the contract; runtime values match the names below. Three entry points: `.` (core), `./element`, `./three`. The package ships no stylesheet; layout is the host's job.
 
 Docs: [English README](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.md) · [简体中文](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.zh-CN.md) · [Project overview](https://github.com/hesetiema/scene-studio/blob/main/README.md) · [llms.txt](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/llms.txt) · [custom-elements.json](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/custom-elements.json)
-
-**Contents:** [Core entry (`.`)](#core-entry--scenioscene-editor) · [Document schema](#document-schema-zod) · [RuntimeContract](#runtimecontract) · [Element entry (`./element`)](#element-entry--scenioscene-editorelement) · [Three entry (`./three`)](#three-entry--scenioscene-editorthree)
-
+**Contents:** [Core entry (`.`)](#core-entry--scenioscene-editor) · [Document schema](#document-schema-zod) · [AI Agent Tool Protocol](#ai-agent-tool-protocol) · [RuntimeContract](#runtimecontract) · [Element entry (`./element`)](#element-entry--scenioscene-editorelement) · [Three entry (`./three`)](#three-entry--scenioscene-editorthree)
 ---
 
 ## Core entry — `@scenio/scene-editor`
@@ -39,6 +37,7 @@ const editor = createSceneEditor({ runtime }); // RuntimeContract required
 | `setMaterial` | `(id, material \| undefined) => void` | Sets or clears the override; `undefined` restores what the asset shipped with |
 | `cloneObject` | `(id, options?) => Promise<string>` | Copies the object **and its subtree** right after the original, fresh ids, one undo step; resolves with the clone's root id. `options.offset` (`Vec3`) shifts only that root. The copy keeps the original's parent, so it lands beside it; mounting is root-first and a failure rolls the already-mounted copy back |
 | `executeCommand` | `(command: Command) => void` | **First-class entry** for host-defined undoable actions (compare PlayCanvas `history.add`) |
+| `runInTransaction` | `(task: (tx: { rollback(): void }) => Promise<T> \| T) => Promise<T>` | Atomic, reversible scope: commands inside never merge with earlier ones; `tx.rollback()` or a throw undoes every in-scope command, restores the redo stack/clean pointer/dirty flag, view and selection; a successful scope keeps its commands as normal undo steps |
 | `undo` / `redo` | `() => boolean` | Whether an action ran |
 | `requestSave` | `() => void` | Emits `save-request` with `{ reason: "manual", document, revision }` |
 | `onFrame` | `(callback) => () => void` | Per-frame hook (`{ delta, elapsed }`); runs after the mixers, before the draw. Throws `lifecycle` when the runtime has no `onFrame` |
@@ -47,14 +46,14 @@ const editor = createSceneEditor({ runtime }); // RuntimeContract required
 | `setViewState` | `(view: ViewState) => void` | Record + apply a view; dirty while it differs from the saved one, never undoable |
 | `on(type, handler)` | returns `() => void` | Typed subscription; call the returned function to unsubscribe |
 | `use` / `unuse` | `(plugin) => void` / `(id: string) => void` | Same `install(context)` contract as the element; duplicate id throws |
+| `handleKeyDown` | `(event: KeyboardLike) => boolean` | Pure key mapping (Ctrl/Cmd+Z undo, +Shift/Z or Y redo, reserved G/R/S). Returns `true` when consumed. Focus-domain policy stays with the DOM owner |
+| getters | `canUndo` `canRedo` `dirty` `revision` `selectedIds` `runtime` | |
+| `destroy` | `() => void` | Idempotent: tears down plugins, flushes controller + runtime disposers, clears handlers. Later calls throw `lifecycle` |
 
 `Command` is `{ label, execute(), undo(), mergeWith?(next): boolean }`. `mergeWith` lets the
 top command absorb a later one instead of spending an undo step: `setMaterial` uses it so a
 slider drag becomes one undo whose `from` is the value before the gesture. Returning `true`
 means "absorbed" — the absorbed command's effect stays, its history entry does not.
-| `handleKeyDown` | `(event: KeyboardLike) => boolean` | Pure key mapping (Ctrl/Cmd+Z undo, +Shift/Z or Y redo, reserved G/R/S). Returns `true` when consumed. Focus-domain policy stays with the DOM owner |
-| getters | `canUndo` `canRedo` `dirty` `revision` `selectedIds` `runtime` | |
-| `destroy` | `() => void` | Idempotent: tears down plugins, flushes controller + runtime disposers, clears handlers. Later calls throw `lifecycle` |
 
 **`SceneEditorEventMap`** (all plain payloads, no CustomEvent): `selection-change` `{ids}` · `history-change` `{canUndo, canRedo, dirty, lastCommand?}` · `document-dirty` `{dirty}` (emitted only on false↔true crossings) · `save-request` `{reason: "manual", document, revision}` · `view-change` `{view: ViewState, source: "interaction" | "api" | "load"}` · `view-changing` `{view: ViewState}` (opt-in, high frequency) · `camera-change` `{position, target, fov}` (always on, camera-only) · `environment-change` `{environment, source: "api" | "load"}` (edge-triggered) · `progress` `{totalProgress, reason}` · `load` `{sceneId}` · `play` `{objectId, index, name}` · `pause` `{}` · `loop` `{count, name}` · `finished` `{objectId, name}` · `capability-degraded` `{capability: "ibl" | "webgpu" | "contact-shadow", reason}` · `poster-dismissed` `{}` (element-only) · `visibility-change` `{visible: boolean}` (**element-only** — the facade has no DOM and never emits it) · `model-visibility` `{visible: boolean}` (element-only; `loaded` × in-viewport × poster dismissed) · `error` `{code, message, cause?}`.
 
@@ -72,6 +71,16 @@ re-derives the camera pose every frame, so a pose read back can differ in the la
 fails closed — a pose that differs by more than the quantum simply stays dirty.
 
 Also exported: `handleEditorKeyCommand(target, event)` — the raw key-mapping function, for hosts that keep their own controller.
+
+### AI Agent Tool Protocol
+
+Zero-DOM, zero-`three` structured tool bridge for MCP servers, LLM function calling, and in-app AI copilots. Object mutations (`add_object`, `remove_object`, `clone_object`, `reparent_object`, `set_transform`, `batch_transform`, `set_material`) run through Zod validation and undoable commands; `set_view` is validated via `ViewStateSchema` (persisted view, non-undoable) and `select_objects` updates transient selection.
+
+| Export | Description |
+|---|---|
+| `SCENE_TOOL_DEFINITIONS` | 12 JSON-Schema tool definitions generated directly from Zod schemas via `z.toJSONSchema()` (single source of truth, expanding `MaterialSchema`, `PrimitiveGeometrySchema`, and `ViewStateSchema` fields); `set_view`’s patch schema is derived with `.partial()` from `ViewStateSchema.shape.{camera,lights,environment}` so it cannot drift |
+| `createSceneToolExecutor(editor, options?)` | Returns `{ definitions, execute(call), executeBatch(calls), executeTransaction(calls) }` with optional `allowlist` scoping, paginated `inspect_scene`, and atomic rollback on transaction failure via `editor.runInTransaction()`; `undo` / `redo` are rejected inside a transaction (also available via `el.createToolExecutor(options?)` on `<scene-editor>`) |
+| Types | `SceneToolName`, `SceneToolDefinition`, `SceneToolCall`, `SceneToolResult`, `SceneToolTransactionResult`, `SceneToolExecutor`, `SceneToolExecutorOptions` |
 
 ### Constants
 
@@ -329,7 +338,8 @@ type Transform = {
 
 | Export | Description |
 |---|---|
-| `CommandHistory` | Undo/redo stack; `execute`, `undo`, `redo`, `markClean`, `clear`; emits `history-change` via callback |
+| `CommandHistory` | Undo/redo stack; `execute`, `undo`, `redo`, `markClean`, `clear`; atomic scopes via `beginTransaction()` → `commitTransaction()` / `rollbackTransaction(checkpoint)` (open scope blocks merging with pre-scope commands); emits `history-change` via callback |
+| `HistoryCheckpoint` | type: opaque snapshot returned by `CommandHistory.beginTransaction()` for `rollbackTransaction()` |
 | `Command` | type: `{ label: string; execute(): void; undo(): void; mergeWith?(next: Command): boolean }` |
 | `HistoryState` | type: `{ canUndo, canRedo, dirty, lastCommand? }` |
 | `TransformCommand` | One transform edit as a command (`id`, `from`, `to`, apply fn); consecutive transforms on the same object within a 500 ms sliding window merge into one undo step |
@@ -348,6 +358,7 @@ Glue between an element and a runtime: owns history, selection, document snapsho
 | `applyBatchTransform` | `(transforms) => void` | One atomic `BatchTransformCommand` across multiple objects (single-item delegates to `applyTransform`) |
 | `addObject` / `removeObject` / `reparent` / `setMaterial` / `cloneObject` | as named | Object-graph commands. `addObject` and `cloneObject` are async (asset mount) and validate through `SceneObjectSchema` + `validateHierarchy`; `cloneObject` copies the subtree, remaps ids and returns the new root id; the rest are synchronous and go through the same hierarchy rules |
 | `applyRemote` | `(input, { baseRevision }) => Promise<void>` | Fast-forward only if clean and `revision === baseRevision + 1`; otherwise throws structured `conflict` (never auto-merges) |
+| `runInTransaction` | `(task) => Promise<T>` | Atomic scope over commands/view/selection with full history-metadata rollback (same contract as the facade) |
 | `executeCommand` / `undo` / `redo` / `markClean` / `markSaved` | as named | `markSaved(serverRevision)` adopts server revision and clears dirty |
 | `select` / `clearSelection` | `(ids) => void` / `() => void` | |
 | `canUndo` / `canRedo` / `dirty` / `selectedIds` / `revision` | getters | |
@@ -367,7 +378,7 @@ Glue between an element and a runtime: owns history, selection, document snapsho
 | `AssetError` / `AssetErrorCode` | Codes: `asset-not-found`, `asset-resolve-failed`, `asset-load-failed`, `asset-unsupported-format`, `asset-disposed` |
 | `createGltfAssetLoader(options)` | `{ resolveUrl, gltfLoader, dracoLoader?, ktx2Loader? }` → `AssetLoader` |
 | `createResolverAssetLoader(options)` | `{ resolver, gltfLoader, dracoLoader?, ktx2Loader? }` → `AssetLoader`; resolve failure → `asset-resolve-failed` |
-| `createUniversalAssetLoader(options)` | Lazy multi-format `AssetLoader` supporting `.glb` / `.gltf` / `.obj` / `.stl` (`UNIVERSAL_SUPPORTED_FORMATS`), plus `inspectModel()` for model metadata |
+| `createUniversalAssetLoader(options)` | **Deprecated** lazy multi-format `AssetLoader` supporting `.glb` / `.gltf` / `.obj` / `.stl` (`UNIVERSAL_SUPPORTED_FORMATS`), plus `inspectModel()` for model metadata. Prefer `createResolverAssetLoader`; options are not a drop-in superset (`normalize` defaults `true` here vs `false`; metadata always attached here vs `inspectMetadata: true`; no `defaultMaterial` equivalent) |
 | `AssetResolver` | type: `{ resolve(assetId, context?: AssetResolveContext): Promise<string \| URL \| ResolvedAssetHandle> }` — host owns URLs and optional lease-backed handles (e.g. OPFS `Blob URL` + `release()`) |
 | `ResolvedAssetHandle` / `AssetResolveContext` | types for lease-backed resolution: `{ url: string \| URL; formatHint?: string; release?(): void }`; `release()` runs idempotently on `AssetCache` disposal or post-resolve failure/abort |
 | `isResolvedAssetHandle` / `resolvedAssetUrl` | Helpers to detect `ResolvedAssetHandle` and unwrap a string URL from any `AssetResolver.resolve()` result |
@@ -778,7 +789,11 @@ runtime.playAnimation("obj-1", 0);
 | `createMorphRig` | glTF morph target discovery and influence updates |
 | `collectEmbeddedCameras` / `orbitTargetFor` | Embedded glTF camera collection and orbit target projection helpers |
 | `createSharedResourcePool` / `primitiveSignature` / `mergeAssetMeshes` | Refcounted primitive geometry/material sharing and static same-material mesh merging |
-| `createRenderLoop` | Single re-entrancy-guarded render entry |
+| `createRenderLoop` | Single re-entrancy-guarded render entry; supports `setCustomRender(fn: CustomRenderFn \| null)` (also on `ThreeRuntime.setCustomRender`) for plugging in `EffectComposer` post-processing passes while staying on-demand |
+| `isThreePluginHost` / `ThreePluginHost` | Runtime type guard and narrow structural host contract (`scene`, `renderer`, `render?`) for Three.js plugins installed via `editor.use()` |
+| `createClippingPlugin` | Display-only WebGL2 section/clipping plane plugin (`setAxisPlane`, `setPlanes`, `setEnabled`, `setShowHelper`, `clear`; helper offset `+1e-3` avoids self-clipping). Types: `ClippingAxis`, `ClippingPlaneSpec`, `ClippingPlugin`, `ClippingPluginOptions` |
+| `createMeasurePlugin` | 3D distance & angle measurement overlay plugin (`addDistance`, `addAngle`, `remove`, `clear`, `list`, plus pure `computeDistance` / `computeAngle`). Types: `MeasurePlugin`, `MeasurePluginOptions`, `MeasurementRecord`, `DistanceMeasurement`, `AngleMeasurement` |
+| `createAnnotationPlugin` | 3D annotation pin plugin (`add`, `update`, `remove`, `clear`, `list`, `getProjected()` for zero-CSS host HTML callout cards). Types: `AnnotationInput`, `AnnotationPlugin`, `AnnotationPluginOptions`, `AnnotationRecord`, `ProjectedAnnotation` |
 | `createFrameLoop` / `DEFAULT_MAX_DELTA` | The only owner of `requestAnimationFrame`: clock with a clamped delta (`0.1s` default), `step` → subscribers → `draw` ordering, parks itself when `shouldRun()` returns false. Clock-injectable, three-free, unit-tested in node |
 
 **WebGPU opt-in:** build the renderer and let the runtime await it — `const runtime = await ThreeRuntime.create({ canvas, rendererFactory: () => webgpuRenderer })` — which calls `renderer.init()` before the constructor's first render. If the device is missing, a `WebGPURenderer` quietly builds its WebGL2 backend; `runtime.rendererBackend` tells you which one actually draws, and a `capability-degraded` event (`capability: "webgpu"`) fires once instead of failing. Passing a Promise to the sync constructor throws `render-init-failed` with the fix in the message. WebGL2 remains the default and the CI-tested renderer.

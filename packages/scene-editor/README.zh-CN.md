@@ -218,8 +218,8 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
   `AssetErrorCode`：`asset-not-found`、`asset-resolve-failed`、`asset-load-failed`、
   `asset-unsupported-format`、`asset-disposed`。
 - **BIM / 建筑加载不在这个包里**：Revit 楼层几何、FBX 场景清单与 outline 工具住在 playground
-  （`apps/playground/src/vent/bim/`），因为它们只服务一个产品。包面保持单一、与格式无关：内置加载器支持
-  `.glb` / `.gltf`（`createUniversalAssetLoader` 另支持 `.obj` / `.stl`）。
+  （`apps/playground/src/vent/bim/`），因为它们只服务一个产品。包面保持单一、与格式无关：`createResolverAssetLoader`（`<scene-editor>` 内置路径）
+  支持 `.glb` / `.gltf` / `.obj` / `.stl`；`createUniversalAssetLoader` 已弃用。
 
 ### 入口
 

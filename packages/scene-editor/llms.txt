@@ -96,7 +96,7 @@ await editor.addObject({
   id: "box-1",
   type: "primitive",
   name: "Box",
-  primitive: "box",
+  geometry: { kind: "box" },
   position: [0, 0.5, 0],
   rotation: [0, 0, 0],
   scale: [1, 1, 1],
@@ -123,4 +123,8 @@ const stop = el.onFrame(({ delta }) => { /* runs only while subscribed */ });
 - **Events**: `scene-ready`, `load`, `progress`, `error`, `selection-change`, `history-change`, `view-change`, `view-changing`, `camera-change`, `save-request`, `play`, `pause`, `loop`, `finished`, `variant-change`, `visibility-change`, `hotspot-visibility`, `poster-dismissed`, `capability-degraded`.
 - **Slots**: `poster`, `progress-bar`, `error`, `hotspot-*` (with `data-position` and optional `data-normal`).
 
-For full type signatures, see `API.md` and `custom-elements.json` in this package.
+- **AI Agent Tool Protocol (`.` / `<scene-editor>`)**: `SCENE_TOOL_DEFINITIONS` (12 JSON-Schema tools generated directly from Zod schemas) + `createSceneToolExecutor(editor, { allowlist? })` (or `el.createToolExecutor()`), with paginated `inspect_scene` and atomic rollback `executeTransaction(calls)` (delegates to `editor.runInTransaction()`; `undo`/`redo` are rejected inside a transaction; rollback restores commands, view, selection, redo stack and dirty flag). All object mutations are Zod-validated & undoable; `set_view` is Zod-validated via `ViewStateSchema` (non-undoable) and `select_objects` is transient.
+- **Three.js Business Plugins & Post-Processing (`./three`)**: `isThreePluginHost(runtime)` guard, `createClippingPlugin()` (WebGL2 global clipping + non-self-clipping helper), `createMeasurePlugin()` (with `pickSurfacePoint`), `createAnnotationPlugin()` (with `addFromClientPoint` + `getProjected`), and `ThreeRuntime.setCustomRender(fn, { onResize })` for WebGL `EffectComposer` post-processing on the on-demand render loop.
+- **Unified Asset Loader (`.`)**: Prefer `createResolverAssetLoader` (supports `.glb`/`.gltf`/`.obj`/`.stl`, Draco/KTX2/Meshopt, `AbortSignal`, progress, `ResolvedAssetHandle.release()`, and opt-in `normalize` [default `false`, wraps in identity `Group`] / `inspectMetadata`); `createUniversalAssetLoader` is deprecated (not a drop-in superset: `normalize` defaults `true` there vs `false`; metadata always attached vs `inspectMetadata: true`; no `defaultMaterial` equivalent) and has no in-repo callers.
+
+For full type signatures and copy-paste recipes, see `API.md`, `custom-elements.json`, and `docs/RECIPES.md`.

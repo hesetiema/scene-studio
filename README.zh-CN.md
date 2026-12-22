@@ -124,6 +124,8 @@
 | 文档 | 语言 | 内容 |
 |---|---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 简体中文 | 分层、设计取舍、亮点、实测基准 |
+| [docs/RECIPES.md](docs/RECIPES.md) | 简体中文 | 业务插件（剖切/测量/标注）、后处理、`AI Agent / MCP` 接入与 React/Vue 封装配方 |
+| [CHANGELOG.md](CHANGELOG.md) | English | 各版本变更记录 |
 | [README.md](README.md) / [README.zh-CN.md](README.zh-CN.md) | EN / 中文 | 项目概览、开发、门禁、发布 |
 | [packages/scene-editor/README.md](packages/scene-editor/README.md) | English | 安装、查看器与编辑器用法、文档模型、资产、插件 |
 | [packages/scene-editor/README.zh-CN.md](packages/scene-editor/README.zh-CN.md) | 简体中文 | 快速上手与核心概念 |

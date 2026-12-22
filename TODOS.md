@@ -32,6 +32,11 @@
   - **Phase 2（宿主四象限状态与统一时间线）**：Playground `ViewerStore` 剥离 Q1 文档字段与重复撤销栈，仅保留 Q2/Q4；`BackgroundPanel` / `DisplayPanel` / `LightingPanel` 与 `ViewerController` 直接面向 `<scene-editor>` Q1 文档视图；`HistoryCoordinator` 切换至单一线性 `UnifiedHistoryTimeline`（`history-timeline.ts`），Studio 启用 `keyboard-shortcuts="none"` 并移除 capture 阶段抢键盘。
   - **Phase 3（宿主侧 OPFS 大文件离线缓存引擎）**：在 `apps/playground/src/studio/storage/` 落地控制面（IndexedDB）与数据面（OPFS 不可变 CAS）分离的离线缓存引擎，支持 Dedicated Worker `SyncAccessHandle` 流式 2PC 写入、零拷贝 `getFile()` 与 Range 随机读、`navigator.locks` 跨页签读写并发与租约安全 LRU 淘汰、启动孤儿 GC、多文件包持久化，并通过 `createOpfsAssetResolver` 接入 SDK `ResolvedAssetHandle` 租约闭环。
 
+- **三大差异化能力补齐（已落地，配方见 [docs/RECIPES.md](docs/RECIPES.md)）**：
+  - **业务高频 3D 插件 & 后处理钩子（`./three`）**：新增 `createClippingPlugin`（剖切面）、`createMeasurePlugin`（距离/角度测量）、`createAnnotationPlugin`（3D 标注投影）以及 `ThreeRuntime.setCustomRender()` / `RenderLoop.setCustomRender()`（无侵入接入 `EffectComposer`）。
+  - **AI / Agent 原生 3D 场景协议（`.` & `./element`）**：新增零 DOM / 零 `three` 的 `SCENE_TOOL_DEFINITIONS`（12 个 JSON-Schema 工具）、`createSceneToolExecutor(editor)` 与 `el.createToolExecutor()`，直接适配 MCP Server 与 LLM Function Calling；对象写入经 Zod 校验 + 可撤销命令，`executeTransaction` 失败时经 `editor.runInTransaction()` 全量回滚（含视图/选区/redo/dirty）。
+  - **加载器收口与第一小时 DX**：将 `normalize` / `targetSize` / `inspectMetadata` 与懒加载 `.obj`/`.stl` 收敛至 `createResolverAssetLoader`（`createUniversalAssetLoader` 标记 `@deprecated`，playground 已迁移、仓库内无调用方）；补齐 SSR 安全守卫、`.` 入口零静态 `three`（`B4` 守卫）、`HTMLElementTagNameMap`、StrictMode 插件保留、`llms.txt`、`custom-elements.json` 与 `CHANGELOG.md`。
+
 ---
 
 ## 一、已完成里程碑
