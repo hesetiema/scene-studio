@@ -45,7 +45,7 @@ import type {
   TransformSpace,
 } from "./viewer/gizmo-rig";
 import type { AnimationClipInfo, AnimationRig } from "./viewer/animation-rig";
-import type { RenderLoop } from "./viewer/render-loop";
+import type { CustomRenderFn, RenderLoop } from "./viewer/render-loop";
 import { createFrameLoop, RenderDirty, type FrameLoop } from "./viewer/frame-loop";
 import { collectEmbeddedCameras, orbitTargetFor } from "./viewer/embedded-cameras";
 import type { MorphRig } from "./viewer/morph-rig";
@@ -435,6 +435,7 @@ export class ThreeRuntime implements RuntimeContract {
 
   #canvasWidth = 0;
   #canvasHeight = 0;
+  #customRenderOnResize: ((width: number, height: number) => void) | null = null;
 
   resize(width?: number, height?: number): void {
     const w = width || this.#canvas.clientWidth || this.#canvas.width || 1;
@@ -444,11 +445,30 @@ export class ThreeRuntime implements RuntimeContract {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.#customRenderOnResize?.(w, h);
     this.#render();
   }
 
   render(): void {
     this.#render(true);
+  }
+
+  /**
+   * Plug in a custom post-processing render pass (e.g. WebGL `EffectComposer.render()`)
+   * without leaving the on-demand `FrameLoop` + `RenderDirty` scheduler.
+   * Pass `options.onResize` to keep render targets synced with `resize()`.
+   * Pass `null` to restore standard `renderer.render(scene, camera)`.
+   */
+  setCustomRender(
+    fn: CustomRenderFn | null,
+    options?: { onResize?: (width: number, height: number) => void },
+  ): void {
+    this.#customRenderOnResize = fn ? (options?.onResize ?? null) : null;
+    this.#renderLoop?.setCustomRender(fn);
+    if (fn && this.#canvasWidth > 0 && this.#canvasHeight > 0) {
+      this.#customRenderOnResize?.(this.#canvasWidth, this.#canvasHeight);
+    }
+    this.#render();
   }
 
   /**
@@ -652,6 +672,7 @@ export class ThreeRuntime implements RuntimeContract {
     this.#environment.dispose();
     this.#renderLoop?.dispose();
     this.#renderLoop = null;
+    this.#customRenderOnResize = null;
     this.renderer.dispose();
   }
 

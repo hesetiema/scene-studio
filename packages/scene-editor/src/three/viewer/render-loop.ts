@@ -2,8 +2,20 @@ import type * as THREE from "three";
 import type { RendererHandle } from "../renderer-handle";
 import type { OrbitControlsLike } from "./camera-rig";
 
+export type CustomRenderFn = (
+  renderer: RendererHandle,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+) => void;
+
 export interface RenderLoop {
   render(): void;
+  /**
+   * Plug in a custom render pass (e.g. Three.js `EffectComposer` for Bloom /
+   * SSAO / OutlinePass) while keeping on-demand rendering and re-entrancy guards.
+   * Pass `null` to restore direct `renderer.render(scene, camera)`.
+   */
+  setCustomRender(fn: CustomRenderFn | null): void;
   dispose(): void;
 }
 
@@ -24,6 +36,7 @@ export interface RenderLoopOptions {
 export function createRenderLoop(options: RenderLoopOptions): RenderLoop {
   let rendering = false;
   let disposed = false;
+  let customRender: CustomRenderFn | null = null;
 
   return {
     render(): void {
@@ -31,13 +44,21 @@ export function createRenderLoop(options: RenderLoopOptions): RenderLoop {
       rendering = true;
       try {
         options.getOrbit()?.update?.();
-        options.renderer.render(options.scene, options.camera);
+        if (customRender) {
+          customRender(options.renderer, options.scene, options.camera);
+        } else {
+          options.renderer.render(options.scene, options.camera);
+        }
       } finally {
         rendering = false;
       }
     },
+    setCustomRender(fn: CustomRenderFn | null): void {
+      customRender = fn;
+    },
     dispose(): void {
       disposed = true;
+      customRender = null;
     },
   };
 }

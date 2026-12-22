@@ -73,6 +73,35 @@ export {
   createSelectionHighlightPlugin,
   type SelectionHighlightOptions,
 } from "./three/selection-highlight-plugin";
+export {
+  isThreePluginHost,
+  type ThreePluginHost,
+} from "./three/plugins/three-plugin-host";
+export {
+  createClippingPlugin,
+  type ClippingAxis,
+  type ClippingPlaneSpec,
+  type ClippingPlugin,
+  type ClippingPluginOptions,
+} from "./three/plugins/clipping-plugin";
+export {
+  createMeasurePlugin,
+  computeDistance,
+  computeAngle,
+  type MeasurePlugin,
+  type MeasurePluginOptions,
+  type MeasurementRecord,
+  type DistanceMeasurement,
+  type AngleMeasurement,
+} from "./three/plugins/measure-plugin";
+export {
+  createAnnotationPlugin,
+  type AnnotationInput,
+  type AnnotationPlugin,
+  type AnnotationPluginOptions,
+  type AnnotationRecord,
+  type ProjectedAnnotation,
+} from "./three/plugins/annotation-plugin";
 
 // Composable viewer rigs — the same split ThreeRuntime uses internally.
 export {
@@ -104,7 +133,12 @@ export {
 } from "./three/viewer/contact-shadow";
 export { createGizmoRig, type GizmoRig, type GizmoRigOptions, type GizmoControls } from "./three/viewer/gizmo-rig";
 export { createAnimationRig, type AnimationRig } from "./three/viewer/animation-rig";
-export { createRenderLoop, type RenderLoop, type RenderLoopOptions } from "./three/viewer/render-loop";
+export {
+  createRenderLoop,
+  type CustomRenderFn,
+  type RenderLoop,
+  type RenderLoopOptions,
+} from "./three/viewer/render-loop";
 export {
   createFrameLoop,
   DEFAULT_MAX_DELTA,
