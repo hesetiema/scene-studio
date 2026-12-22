@@ -1,4 +1,9 @@
-// Core public surface (D4): domain model, schema, commands, errors, controller.
+/**
+ * `@scenio/scene-editor` core entry — zero DOM, zero `three`: document schema
+ * and migrations, commands and history, the headless `SceneEditor` facade,
+ * runtime contract types, `FakeRuntime`, and the asset loaders/cache.
+ * Importing only this entry never loads `three` (enforced in CI).
+ */
 export { SCENE_EDITOR_VERSION } from "./bootstrap-version";
 export {
   SCHEMA_VERSION,

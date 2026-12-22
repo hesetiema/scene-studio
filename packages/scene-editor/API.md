@@ -2,7 +2,9 @@
 
 Version: `0.9.0`. Types are the contract; runtime values match the names below. Three entry points: `.` (core), `./element`, `./three`. The package ships no stylesheet; layout is the host's job.
 
-Docs: [English README](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.md) · [简体中文](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.zh-CN.md) · [Project overview](https://github.com/hesetiema/scene-studio/blob/main/README.md)
+Docs: [English README](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.md) · [简体中文](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.zh-CN.md) · [Project overview](https://github.com/hesetiema/scene-studio/blob/main/README.md) · [llms.txt](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/llms.txt) · [custom-elements.json](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/custom-elements.json)
+
+**Contents:** [Core entry (`.`)](#core-entry--scenioscene-editor) · [Document schema](#document-schema-zod) · [RuntimeContract](#runtimecontract) · [Element entry (`./element`)](#element-entry--scenioscene-editorelement) · [Three entry (`./three`)](#three-entry--scenioscene-editorthree)
 
 ---
 
@@ -100,7 +102,7 @@ Also exported: `handleEditorKeyCommand(target, event)` — the raw key-mapping f
 
 ### Building a document
 
-Writing the five-field envelope by hand (and re-deriving camera/lights/environment every time) is the most repeated host boilerplate; these four helpers remove it. Everything is plain data — no ids are generated, nothing is registered.
+Writing the five-field envelope by hand (and re-deriving camera/lights/environment every time) is the most repeated host boilerplate; these six helpers remove it. Everything is plain data — no ids are generated, nothing is registered.
 
 | Function | Signature | Description |
 |---|---|---|
@@ -414,6 +416,7 @@ Web Component wrapper. No stylesheet side effect — the host styles the element
 | `SceneEditorElement` | The custom element class |
 | `CAPTURED_COMBOS` | `readonly ["ctrl+z", "ctrl+shift+z", "ctrl+y", "g", "r", "s"]` — keyboard capture list |
 | `downloadBlob(blob, filename?)` | Save a `Blob` via a temporary anchor. Returns the name used (sanitized, timestamped when empty), so a toast can show it |
+| Types | `CameraOrbit`, `GateCapability`, `HotspotConfig`, `HotspotData`, `HotspotVector`, `KeyboardShortcutsMode`, `RuntimeFactoryOptions`, `SceneEditorMode`, `SceneEditorRuntimeFactory`, `SceneExportOptions`, `SessionPhase`, `VisibilityObserver`, `VisibilityObserverFactory` |
 
 ### Saving what you exported
 
@@ -771,8 +774,12 @@ runtime.playAnimation("obj-1", 0);
 | `createAnimationRig` | glTF clips, mixers, transport |
 | `createDisplayRig` | Viewport shading (`display-mode`): shared override material per mode, document meshes + batch chunks, exact restore on `studio` |
 | `createExplodeRig` | Component explode (`explode`): document positions as baseline, writes through `applyTransform` so batched instances follow |
+| `createContactShadowRig` | Baked orthographic contact shadow plane (`shadow-intensity`, `shadow-softness`) |
+| `createMorphRig` | glTF morph target discovery and influence updates |
+| `collectEmbeddedCameras` / `orbitTargetFor` | Embedded glTF camera collection and orbit target projection helpers |
+| `createSharedResourcePool` / `primitiveSignature` / `mergeAssetMeshes` | Refcounted primitive geometry/material sharing and static same-material mesh merging |
 | `createRenderLoop` | Single re-entrancy-guarded render entry |
-| `createFrameLoop` | The only owner of `requestAnimationFrame`: clock with a clamped delta, `step` → subscribers → `draw` ordering, parks itself when `shouldRun()` returns false. Clock-injectable, three-free, unit-tested in node |
+| `createFrameLoop` / `DEFAULT_MAX_DELTA` | The only owner of `requestAnimationFrame`: clock with a clamped delta (`0.1s` default), `step` → subscribers → `draw` ordering, parks itself when `shouldRun()` returns false. Clock-injectable, three-free, unit-tested in node |
 
 **WebGPU opt-in:** build the renderer and let the runtime await it — `const runtime = await ThreeRuntime.create({ canvas, rendererFactory: () => webgpuRenderer })` — which calls `renderer.init()` before the constructor's first render. If the device is missing, a `WebGPURenderer` quietly builds its WebGL2 backend; `runtime.rendererBackend` tells you which one actually draws, and a `capability-degraded` event (`capability: "webgpu"`) fires once instead of failing. Passing a Promise to the sync constructor throws `render-init-failed` with the fix in the message. WebGL2 remains the default and the CI-tested renderer.
 
@@ -839,6 +846,68 @@ Not part of this package. Revit / FBX / outline loading lives in the playground,
 consumer is: `apps/playground/src/vent/bim/` (hooks and format notes in that folder's README). The
 package deliberately ships no BIM entry, so `three` stays a single peer dependency with no
 format-specific loaders in the tarball.
+
+---
+
+## Helper types & option objects
+
+Compact index of exported types referenced in the tables above without a dedicated row.
+
+### Core entry (`.`)
+
+| Symbol | Summary |
+|---|---|
+| `SCHEMA_VERSION` | Current document schema version (`6`). |
+| `SceneEditor` | Headless facade interface returned by `createSceneEditor()` (document, selection, commands, undo/redo, save/conflict, events). |
+| `migrations` | Ordered `readonly Migration[]` (`v1→v6`) used by `migrateSceneDocument()`. |
+| `MigrationReport` | `{ from, to }` — one schema step recorded in `MigrationResult.applied`. |
+| `CreateSceneEditorOptions` | `{ runtime: RuntimeContract }` — the only option of `createSceneEditor()`. |
+| `CloneObjectOptions` | `{ offset?: Vec3 }` — root shift for `cloneObject()`. |
+| `DisplayModeId` | `"studio" \| "xray" \| "wireframe" \| "normal" \| "clay"`. |
+| `FileBundleOptions` | `{ assetIdPrefix?: string }` for `createFileBundleUrl()`. |
+| `Supported3DFormat` | `"glb" \| "gltf" \| "obj" \| "stl"` (element of `UNIVERSAL_SUPPORTED_FORMATS`). |
+| `ModelMetadata` | `{ vertexCount, triangleCount, meshCount, boundingBox }` returned by `inspectModel()`. |
+| `GltfAssetLoaderOptions` | `{ resolveUrl, gltfLoader, dracoLoader?, ktx2Loader?, decoders? }` for `createGltfAssetLoader()`. |
+| `ResolverAssetLoaderOptions` | `{ resolver, gltfLoader?, objLoader?, stlLoader?, dracoLoader?, ktx2Loader?, decoders?, withCredentials? }` for `createResolverAssetLoader()`. |
+| `UniversalAssetLoaderOptions` | `{ resolveUrl?, dracoDecoderPath?, defaultMaterial?, normalize?, targetSize? }` for `createUniversalAssetLoader()`. |
+| `DECODER_PAYLOAD_LAYOUT` | `"draco/gltf + basis"` — subpaths expected under `decoder-path` / `decoder-cdn`. |
+| `DecoderModules` | Injectable dynamic-import thunks `{ draco, ktx2, meshopt }` for the lazy decoder bundle. |
+| `LazyDecoderOptions` | `{ path, getRenderer?, modules? }` for `createLazyDecoders()`. |
+| `LazyDecoderBundle` | `{ path, current(), ready(), dispose() }` — lazily configured Draco/KTX2/Meshopt. |
+
+### Three entry (`./three`)
+
+| Symbol | Summary |
+|---|---|
+| `FrameLoop` | `{ subscribe, invalidate, dirtyMask, start, stop, running, dispose }` returned by `createFrameLoop()`. |
+| `FrameLoopOptions` | `{ step?, draw, afterDraw?, shouldRun, raf?, caf?, maxDelta? }` for `createFrameLoop()`. |
+| `RenderLoop` | Single re-entrancy-guarded render entry (`render()`, `dispose()`) returned by `createRenderLoop()`. |
+| `RenderLoopOptions` | `{ renderer, scene, camera, getOrbit }` for `createRenderLoop()`. |
+| `OrbitControlsLike` | Minimal OrbitControls surface consumed by `CameraRig` (injectable stub seam). |
+| `CameraRigOptions` | `{ camera, domElement, orbitControlsFactory?, onRender, onInteractionEnd, onScheduleFrame?, canAnimate? }`. |
+| `AnimationBlendInfo` | `{ index, name, weight, timeScale }` — one active layer in `AnimationRig.blend`. |
+| `LightingView` | `ViewState["lights"]` (alias kept for rig consumers). |
+| `EnvironmentView` | `ViewState["environment"]` (alias kept for rig consumers). |
+| `LightingRig` | `{ lights, keyLight, readView(), applyView(), dispose() }` returned by `createLightingRig()`. |
+| `EnvironmentRig` | `{ grid, readView(), applyView(), setBackground(), setGridVisible(), setIblIntensity(), ... }` returned by `createEnvironmentRig()`. |
+| `ObjectStore` | Document object tree + proxy lifecycle returned by `createObjectStore()` (`load/add/remove/reparent/setMaterial/setVariant/applyTransform`). |
+| `ObjectStoreOptions` | `{ scene, assetCache, onAssetError, objectFactories?, onAssetMounted?, batcher?, resources?, resolveAsset?, loadTexture?, onTextureReady? }`. |
+| `ContactShadowRig` | `{ applyView(), invalidate(), update(), dispose() }` returned by `createContactShadowRig()`. |
+| `ContactShadowOptions` | `{ scene, renderer?, contentRoots?, animated?, ... }` for `createContactShadowRig()`. |
+| `DisplayRig` | `{ setMode(), mode, refresh(), originalMaterial(), dispose() }` returned by `createDisplayRig()`. |
+| `DisplayRigOptions` | `{ store, batchRoot, onInvalidate }` for `createDisplayRig()`. |
+| `ExplodeRig` | `{ setFactor(), factor, reset(), dispose() }` returned by `createExplodeRig()`. |
+| `ExplodeRigOptions` | `{ store, getObjects, onInvalidate }` for `createExplodeRig()`. |
+| `GizmoRig` | `{ ready, controls, mode, space, snap, mount(), ... }` returned by `createGizmoRig()`. |
+| `GizmoRigOptions` | `{ scene, camera, domElement, initialMode, initialSpace?, getSelectedObject, onDragStart?, onDragChange?, onCommit, factory? }`. |
+| `GizmoControls` | `TransformControlsLike & { update?, getHelper?, dispose? }`. |
+| `MorphRig` | `{ list(), setInfluence(objectId, meshIndex, targetIndex, value) }` returned by `createMorphRig()`. |
+| `MorphRigOptions` | `{ roots, activeTrackNames }` for `createMorphRig()`. |
+| `EmbeddedCamera` | `{ name, camera }` — one camera collected from loaded content by `collectEmbeddedCameras()`. |
+| `AssetMergeHandle` | `{ merged, folded, restore() }` returned by `mergeAssetMeshes()`. |
+| `AssetMergeOptions` | `{ minGroupSize? }` for `mergeAssetMeshes()`. |
+| `SharedResourceStats` | `{ geometries, materials, references }` from `createSharedResourcePool()`. |
+| `SelectionHighlightOptions` | `{ color? }` for `createSelectionHighlightPlugin()`. |
 
 ---
 

@@ -73,11 +73,11 @@ call `loadDocument()` when the host owns the document.
 | Group | Attributes |
 |---|---|
 | Mode | `mode` (`viewer` \| `editor`) — absent means derived: `src` → viewer, `loadDocument()` → editor. The effective value is mirrored to `data-mode`. Editor gizmo space: `transform-space` (`world` \| `local`) |
-| Loading | `src`, `loading="lazy"`, `with-credentials`, `reveal` (`auto`/`interaction`/`manual`), `seamless-poster`, `decoder-path`, `decoder-cdn` |
+| Loading | `src`, `src-format`, `loading="lazy"`, `with-credentials`, `reveal` (`auto`/`interaction`/`manual`), `seamless-poster`, `decoder-path`, `decoder-cdn` |
 | Camera | `camera-orbit`, `camera-target`, `field-of-view`, `min/max-field-of-view`, `min/max-camera-orbit`, `camera-damping`, `interpolation-decay` |
 | Rotation | `auto-rotate`, `rotation-per-second`, `auto-rotate-delay` |
-| Input | `disable-pan`, `disable-zoom`, `disable-tap`, `orbit-sensitivity`, `zoom-sensitivity`, `pan-sensitivity`, `touch-action` |
-| Look | `tone-mapping`, `exposure`, `display-mode` (`studio`/`xray`/`wireframe`/`normal`/`clay`), `explode` (`0..1`), `environment-image`, `skybox-image`, `shadow-intensity`, `shadow-softness` |
+| Input | `disable-pan`, `disable-zoom`, `disable-tap`, `orbit-sensitivity`, `zoom-sensitivity`, `pan-sensitivity`, `touch-action`, `keyboard-shortcuts` (`auto` \| `none`) |
+| Look | `tone-mapping`, `exposure`, `display-mode` (`studio`/`xray`/`wireframe`/`normal`/`clay`), `explode` (`0..1`), `environment-image`, `skybox-image`, `shadow-intensity`, `shadow-softness`, `instancing` |
 | Content | `variant-name`, `camera-name`, `animation-name`, `animation-crossfade-duration`, `autoplay`, `pause-at-end` |
 | A11y | `alt` (mirrored to the canvas `aria-label`) |
 
@@ -209,7 +209,7 @@ IBL intensity, optional HDR / skybox / contact shadow). `parentId` builds real t
 to a root, cycles are broken. Object writes (`addObject` / `removeObject` / `reparent` /
 `setMaterial` / `cloneObject` / `applyTransform` / `applyBatchTransform`) are undoable and validated against the same hierarchy rules used on load; consecutive
 writes to one object merge into one undo step. View edits mark the document dirty but are not
-undoable. Full field-level signatures are in [API.md](API.md#document-schema-zod).
+undoable. Full field-level signatures are in [API.md](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/API.md#document-schema-zod).
 
 ### The rest, in brief
 
@@ -247,16 +247,32 @@ undoable. Full field-level signatures are in [API.md](API.md#document-schema-zod
 | `@scenio/scene-editor` | `createSceneEditor()`, schema, commands, errors, assets, plugin types | Headless editing, custom runtimes, server-side validation |
 | `@scenio/scene-editor/three` | `ThreeRuntime` + composable viewer rigs, picker, control bindings | Custom renderer or custom scene-graph wiring |
 
+### Framework integration & troubleshooting
+
+- **React 18/19 (StrictMode & TSX)**:
+  - Call `defineSceneEditor()` once on the client (`if (typeof window !== "undefined") defineSceneEditor();`).
+  - Because `src` is read once at connect, pass `key={url}` when switching preview models (`{url && <scene-editor key={url} src={url} />}`), or use host-owned `loadDocument()`.
+  - All CustomEvents are non-bubbling (`bubbles: false`); attach listeners directly to the ref (`el.addEventListener("load", fn)`). Plugins registered via `el.use()` survive StrictMode double-mount automatically.
+- **Vue 3**: Mark `scene-editor` as a custom element in `vite.config.ts` (`vue({ template: { compilerOptions: { isCustomElement: (tag) => tag === "scene-editor" } } })`).
+- **Next.js / Nuxt / SSR**: `@scenio/scene-editor/element` is safe to import during SSR; call `defineSceneEditor()` inside a client effect (`"use client"` / `onMounted`).
+- **Common gotchas**:
+  - **Always `await el.ready`** before calling imperative methods (`scene-ready` may fire before a late listener attaches).
+  - **Atomic camera moves**: do not call `setCameraTarget()` and `setCameraOrbit()` in the same tick — call `el.setViewState(view)`.
+  - **Extensionless / `blob:` `src` URLs**: default to `glb` automatically, or set `src-format="obj"|"stl"|"gltf"`.
+  - **Custom raycasting with `instancing`**: call `raycaster.layers.enableAll()` so batched proxies on layer 1 are hit.
+  - **OPFS / Blob URL leases**: return `{ url, formatHint?, release() }` (`ResolvedAssetHandle`) from `el.assetResolver` so URLs and locks release automatically when `AssetCache` evicts them.
+- **AI / IDE metadata**: This package ships [`llms.txt`](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/llms.txt) and [`custom-elements.json`](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/custom-elements.json) for coding assistants and HTML autocomplete.
+
 ### Compatibility
 
 | Axis | Supported | How verified |
 |---|---|---|
-| `three` | `^0.186.0` (peer) | CI matrix pins `0.186.0` + `latest` within the range |
+| `three` | `^0.186.0` (optional peer for headless) | CI matrix pins `0.186.0` + `latest` within the range |
 | Renderer | WebGL2 (default), WebGPU via `rendererFactory` | WebGL2 CI-tested; WebGPU opt-in, host-owned |
-| Formats | `.glb`, `.gltf` | Unit tests + e2e; Draco/KTX2 optional inject |
+| Formats | `.glb`, `.gltf`, `.obj`, `.stl` | Unit tests + e2e; Draco/KTX2/OBJ/STL lazy-loaded |
 | Browsers | Anything with WebGL2 + ES modules | Playwright e2e (Chromium in CI) |
 | Module | ESM only | `npm pack` consumption test |
-| SSR | Element is lazy — `defineSceneEditor()` at runtime | Core entry has no DOM side effects |
+| SSR | Element & core safe to import in Node; `defineSceneEditor()` at runtime | Unit tests + pack smoke |
 
 A red `latest` leg on a new `three` minor is the intended early warning for the peer range.
 

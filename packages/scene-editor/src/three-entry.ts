@@ -1,4 +1,9 @@
-// Three runtime public surface (D4/D14): advanced integration only.
+/**
+ * `@scenio/scene-editor/three` — the three.js runtime adapter: `ThreeRuntime`,
+ * renderer helpers, document export, picking, and the composable viewer rigs
+ * (`create*Rig`, instancing, shared resources, asset merge) for hosts that
+ * assemble their own runtime or extend the default one.
+ */
 export {
   ThreeRuntime,
   type ThreeRuntimeOptions,

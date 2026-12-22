@@ -19,7 +19,7 @@
 
 仓库：<https://github.com/hesetiema/scene-studio> · 问题反馈：<https://github.com/hesetiema/scene-studio/issues>
 
-**文档：** 简体中文（本页） · [English](README.md) · [API 参考](API.md) · [技术架构与基准](https://github.com/hesetiema/scene-studio/blob/main/docs/ARCHITECTURE.md)
+**文档：** 简体中文（本页） · [English](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/README.md) · [API 参考](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/API.md) · [技术架构与基准](https://github.com/hesetiema/scene-studio/blob/main/docs/ARCHITECTURE.md)
 
 ## 安装
 
@@ -66,11 +66,11 @@ SSR 安全。之后下面的一切都只是声明式 HTML 或普通 DOM 代码�
 | 分组 | 属性 |
 |---|---|
 | 形态 | `mode`（`viewer` \| `editor`）——不写时自动推导：`src` 预览为 viewer，`loadDocument()` 为 editor；生效值同步到 `data-mode`。编辑态操作轴坐标系：`transform-space`（`world` \| `local`） |
-| 加载 | `src`、`loading="lazy"`、`with-credentials`、`reveal`（`auto`/`interaction`/`manual`）、`seamless-poster`、`decoder-path`、`decoder-cdn` |
+| 加载 | `src`、`src-format`、`loading="lazy"`、`with-credentials`、`reveal`（`auto`/`interaction`/`manual`）、`seamless-poster`、`decoder-path`、`decoder-cdn` |
 | 相机 | `camera-orbit`、`camera-target`、`field-of-view`、`min/max-field-of-view`、`min/max-camera-orbit`、`camera-damping`、`interpolation-decay` |
 | 旋转 | `auto-rotate`、`rotation-per-second`、`auto-rotate-delay` |
-| 输入 | `disable-pan`、`disable-zoom`、`disable-tap`、`orbit-sensitivity`、`zoom-sensitivity`、`pan-sensitivity`、`touch-action` |
-| 观感 | `tone-mapping`、`exposure`、`display-mode`（`studio`/`xray`/`wireframe`/`normal`/`clay`）、`explode`（`0..1`）、`environment-image`、`skybox-image`、`shadow-intensity`、`shadow-softness` |
+| 输入 | `disable-pan`、`disable-zoom`、`disable-tap`、`orbit-sensitivity`、`zoom-sensitivity`、`pan-sensitivity`、`touch-action`、`keyboard-shortcuts`（`auto` \| `none`） |
+| 观感 | `tone-mapping`、`exposure`、`display-mode`（`studio`/`xray`/`wireframe`/`normal`/`clay`）、`explode`（`0..1`）、`environment-image`、`skybox-image`、`shadow-intensity`、`shadow-softness`、`instancing` |
 | 内容 | `variant-name`、`camera-name`、`animation-name`、`animation-crossfade-duration`、`autoplay`、`pause-at-end` |
 | 无障碍 | `alt`（同步到画布的 `aria-label`） |
 
@@ -229,16 +229,32 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
 | `@scenio/scene-editor` | `createSceneEditor()`、schema、命令、错误、资产、插件类型 | Headless 编辑、自定义 runtime、服务端校验 |
 | `@scenio/scene-editor/three` | `ThreeRuntime`、可组合的 viewer rigs、picker、控制器绑定 | 自定义渲染或场景图装配 |
 
+### 框架接入与常见避坑
+
+- **React 18/19（StrictMode 与 TSX）**：
+  - 在客户端入口调用一次 `defineSceneEditor()`（`if (typeof window !== "undefined") defineSceneEditor();`）。
+  - `src` 只在连接时读取一次，切换预览模型时给元素加 `key={url}`（`{url && <scene-editor key={url} src={url} />}`），或改用宿主驱动的 `loadDocument()`。
+  - 所有自定义事件默认不冒泡（`bubbles: false`），请直接绑在 ref 元素上监听；通过 `el.use()` 注册的插件会在 StrictMode 双挂载重连时自动保留。
+- **Vue 3**：在 `vite.config.ts` 中配置 `isCustomElement: (tag) => tag === "scene-editor"`。
+- **Next.js / Nuxt / SSR**：`@scenio/scene-editor/element` 支持 SSR 安全导入，在客户端生命周期中再调用 `defineSceneEditor()`。
+- **高频避坑**：
+  - **调用命令方法前始终 `await el.ready`**（不要只依赖 `scene-ready`，元素可能在监听前已升级完成）。
+  - **原子设置相机**：不要在同一 tick 连续调 `setCameraTarget()` 和 `setCameraOrbit()`，请直接用 `el.setViewState(view)`。
+  - **无扩展名 / `blob:` 的 `src` URL**：默认按 `glb` 解析，也可通过 `src-format="obj"|"stl"|"gltf"` 显式指定。
+  - **开启 `instancing` 时的自定义 Raycast**：需调用 `raycaster.layers.enableAll()` 以命中第 1 层的合批代理网格。
+  - **OPFS / Blob URL 租约释放**：`el.assetResolver` 可返回 `{ url, formatHint?, release() }`（`ResolvedAssetHandle`），资产卸载或加载失败时会自动幂等释放。
+- **AI 与 IDE 元数据**：npm 包内随附 [`llms.txt`](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/llms.txt) 与 [`custom-elements.json`](https://github.com/hesetiema/scene-studio/blob/main/packages/scene-editor/custom-elements.json)，便于 AI 编程助手与编辑器 HTML 补全。
+
 ### 兼容性
 
 | 维度 | 支持 | 验证 |
 |---|---|---|
-| `three` | `^0.186.0`（peer） | CI 固定 `0.186.0` + `latest` 矩阵 |
+| `three` | `^0.186.0`（无头模式可选 peer） | CI 固定 `0.186.0` + `latest` 矩阵 |
 | 渲染器 | WebGL2 默认，WebGPU 走 `rendererFactory` | WebGL2 为 CI 路径，WebGPU 由宿主选择 |
-| 格式 | `.glb` / `.gltf` | 单测 + e2e；Draco/KTX2 可选注入 |
+| 格式 | `.glb` / `.gltf` / `.obj` / `.stl` | 单测 + e2e；Draco/KTX2/OBJ/STL 按需懒加载 |
 | 浏览器 | WebGL2 + ES modules | Playwright e2e（CI 为 Chromium） |
 | 模块 | 仅 ESM | `npm pack` 消费者冒烟 |
-| SSR | 元素延迟注册，导入无 DOM 副作用 | 单测 + pack 冒烟 |
+| SSR | 元素与核心入口均支持 Node/SSR 安全导入 | 单测 + pack 冒烟 |
 
 新 three minor 让 `latest` 腿变红是刻意的早期告警，不是构建坏了。
 
