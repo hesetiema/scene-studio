@@ -5,9 +5,13 @@
 给 AI 编码 agent 的仓库指南。本文件范围刻意收窄：**只写会静默出错的东西**——分层规则、不变式，
 以及「看起来没问题、测试也绿，但其实是错的」那些坑。
 
-流程类约束（只读/写入分离、不可逆动作确认、风险分级、证据格式、排查与审查规程）以仓库 Wiki
+**流程硬规则摘要（离线可用）**：完整流程规程以仓库 Wiki
 [AI 开发规则（Agent 必读）](https://github.com/hesetiema/scene-studio/wiki/AI-%E5%BC%80%E5%8F%91%E8%A7%84%E5%88%99%EF%BC%88Agent-%E5%BF%85%E8%AF%BB%EF%BC%89)
-为准，本文件不重复；两者冲突时按该文 §0 优先级裁决（Wiki > 本文件）。
+为准（冲突时 Wiki > 本文件）。以下四条硬底线内联在此，防止沙箱/离线环境漏读：
+- **读写分离**：纯调研/审计任务未获授权不改代码、不跑写入命令。
+- **不可逆动作必须人工确认**：绝不擅自执行 `npm publish`、强推、破坏性 reset 或推发布 tag。
+- **风险分级（L0–L3）**：修改公开 API、文档 schema、包 exports 或仓库不变式前先确认。
+- **证据真实**：只汇报本会话实际执行并观测到的命令结果，未跑不得声称通过。
 
 其余内容都在人读文档里，不要重复：
 
@@ -15,8 +19,11 @@
 |---|---|---|
 | [README.zh-CN.md](README.zh-CN.md) | 中文 | 产品是什么、两种使用形态、门禁表 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 中文 | 分层、24 条设计决策与其代价、实测基准、已知边界 |
+| [docs/TOP_LEVEL_ARCHITECTURE.md](docs/TOP_LEVEL_ARCHITECTURE.md) | 中文 | 五层最小熵增顶层架构蓝图（Phase 0–3 / A1–A10） |
 | [TODOS.md](TODOS.md) | 中文 | 已完成、待办、**明确非目标（§4）** |
+| [CHANGELOG.md](CHANGELOG.md) | 英文 | 各版本变更记录 |
 | [packages/scene-editor/API.md](packages/scene-editor/API.md) | 英文 | 全部公开符号 |
+| [packages/scene-editor/llms.txt](packages/scene-editor/llms.txt) | 英文 | 下游 AI 精简接入速查与防幻觉规则 |
 | [apps/playground/README.md](apps/playground/README.md) | 英文 | 参考宿主、模块地图、本地数据准备 |
 
 ---
@@ -71,23 +78,25 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 
 破坏其中任何一条都是回归，不是重构。有对应检查的地方已标明。
 
-1. **依赖方向单向。** `core` ← `runtime` ← {`element`, `three`}。当前实测：**85 个文件、
-   290 条静态内部边、0 个循环、0 违规** —— 循环数必须保持 0。`Transform` 已迁回
-   `core/document/schema.ts`（`runtime/runtime-contract.ts` 做 re-export），已无残留反向边。
+1. **依赖方向单向。** `core` ← `runtime` ← {`element`, `three`}。SDK（`B1`–`B4`）与 Playground
+   （`P1`–`P4`）全图循环数必须保持 **0** —— 实时统计以 `pnpm test:boundaries` 为准。`B4` 同时守卫
+   无头 `.` 入口（`src/index.ts`）不得静态传递引用 `three`。`Transform` 位于
+   `core/document/schema.ts`（`runtime/runtime-contract.ts` 做 re-export）。
 
 2. **`core/` 与 `runtime/` 不得 import `three`。** 单测跑在 vitest `environment: "node"` +
    `FakeRuntime` 下，没有 GPU 也没有 DOM —— `core` 里出现 `three` 会让整套测试起不来。
    **那个失败本身就是告警**，不要靠换成 DOM 环境来「修好」它。
 
-3. **`three` 只在这两处被静态 import：** `src/three/*`（适配层）、`src/assets/*`（解码器装配 +
-   glTF 加载）。它是 **peer** 依赖，在 `vite.config.ts` 里
-   external —— 永不打包进产物，永不加进 `core`/`runtime`。`element/` 正好卡在边界上：它只能
-   通过懒加载 `import()` 触达 three（范例如 `lazyGltfLoader()`），绝不能用静态
-   `import … from`，否则 element 入口会在模块作用域就把 three 拖进来。当前存在 20 条这类
-   被许可的懒加载 addon 引用。
+3. **`three` 包只在这两处被静态 import：** `src/three/*`（适配层）、`src/assets/*`（解码器装配 +
+   glTF 加载）。它是 **peer** 依赖，在 `vite.config.ts` 里 external —— 永不打包进产物，永不加进
+   `core`/`runtime`。`element/` 从不直接 import `three` 或其 addon：addon 只经懒加载 `import()`
+   （范例如 `lazyGltfLoader()`）；元素的默认 runtime 经 `../three/three-runtime` 取得 —— 因此
+   `./element` 入口**按设计**会在模块作用域静态拉入 three 适配层（以及 peer `three` 包）。
+   无头 `.` 入口才是保证零 `three` 的那个（`B4`）。被许可的懒加载 addon 边由
+   `pnpm test:boundaries` 实时列出。
    > BIM 加载原本在 `src/bim/`（4 个文件静态 import three），为了一个消费者把整个 SDK 拖进
    > FBX/Revit 依赖。0.7.0 起它迁到 `apps/playground/src/vent/bim/`。第 3 条由
-   > `scripts/check-boundaries.mjs`（B1）实际把关。
+   > `scripts/check-boundaries.mjs`（B1，`.` 入口另由 B4）实际把关。
 
 4. **`RuntimeContract` 是唯一的渲染接缝。** 新增运行时能力 → 在接口上加**可选**成员
    （并在 `FakeRuntime` 里给兜底实现）。加必选成员会一次性打断所有自定义运行时和所有测试。
@@ -110,13 +119,15 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
    不做 CRDT —— 三者都是 TODOS.md §4 里的明确非目标。公开面是刻意收窄的：只服务单一产品的
    领域加载代码放进 `apps/`，不要为它开新子路径。
 
-10. **渲染是按需的，所以每个改变画面的 setter 都要请求一帧。** `ThreeRuntime` 只在
-    `#render()` 里画（rAF 循环只在该 clip 播放时转）；会改变画布内容的 setter 必须以
-    `this.#render()` 收尾，`setMaterial` / `setMorphInfluence` / `setCameraByName` /
-    `applyViewState` 都是这么做的。`setVariant` 直到 2026-11 都没有：材质槽换对了，画布
-    却停在**上一个变体**的像素上，直到相机移动 —— 表现就是「切了没反应」，快速 A→B→C
-    时画面停在哪一次被画过的那次上。由 `e2e/variants.spec.ts` 按像素把关（不需要动相机），
-    因为断言 `mesh.material` 在坏构建上照样通过。
+10. **按需渲染由统一 `FrameLoop` + `RenderDirty` 驱动。** `ThreeRuntime` 通过 `FrameLoop` 与
+    `RenderDirty` 合并调度绘制（仅在动画播放、`onFrame` 有订阅者或 `cameraRig.needsFrame` 时运行
+    rAF）；任何改变画布内容的 setter 都必须请求一帧（`this.#render()`），`e2e/variants.spec.ts`
+    按像素守卫 `setVariant`。
+11. **Phase 0–3 可靠性接缝：**
+    - `SessionGate`（`element/session-gate.ts`）是编辑/查看/导出状态与 `keyboard-shortcuts="auto|none"` 的唯一门控。
+    - `LatestTaskGuard`（`runtime/latest-task-guard.ts`）用于异步竞态（last-call-wins，如 `EnvironmentRig`）。
+    - `AssetResolver` 支持 `ResolvedAssetHandle`（`{ url, formatHint?, release?() }`），销毁/失败/中止时必须幂等调用 `release()`。
+    - 宿主离线缓存（`apps/playground/src/studio/storage/` OPFS + IDB）严格留在宿主应用，不进 SDK。
 
 ---
 
@@ -145,8 +156,9 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 | 一项新的运行时能力 | `runtime/runtime-contract.ts` **+** `runtime/fake-runtime.ts` **+** `three/three-runtime.ts` | 要么三处都写，要么都不写 |
 | 资产加载、解码器装配 | `assets/` | |
 | 任何 three.js 相关：rig、拾取、导出 | `three/` | `three/viewer/` 下一个关注点一个 `*-rig.ts`；创建顺序与跨 rig 连线在 `three/assembly.ts` |
-| DOM 属性、slot、生命周期、无障碍 | `element/` | element + `slot-chrome` + `viewer-attributes` + `attribute-math` + 三个小助手（`register`、`src-document`、`download`），见「已知弱点」 |
-| 宿主 UI、面板、URL 参数 | `apps/playground/src/` | 永远不是改 SDK 的理由 |
+| DOM 属性、slot、生命周期、无障碍 | `element/` | element + `slot-chrome` + `viewer-attributes` + `attribute-math` + `session-gate` + 三个小助手（`register`、`src-document`、`download`） |
+| BIM / FBX / Revit 加载、轮廓几何 | `apps/playground/src/vent/bim/` | 刻意留在应用层：单一消费者（`vent/main.ts`），零 SDK 暴露 |
+| 宿主 UI、面板、URL 参数、OPFS 缓存 | `apps/playground/src/` | 永远不是改 SDK 的理由 |
 
 ---
 
@@ -195,28 +207,18 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
 
 ## 已知弱点（已知且接受 —— 没人要求就别去「改进」）
 
-- `element/scene-editor-element.ts` 有 **2 252 行**，单个 class，约 97 个公开成员 + 约 42 个私有成员。
-  它是刻意的聚合：加载编排、解码器装配、模式投影，以及 DOM 契约本身。
-  它同时也是全仓最难单测的文件。**connect 装配已拆成七个命名阶段** —— `#mountCanvas` →
-  `#createRuntime` → `#pushInitialState` → `#wireInput` → `#wireViewport` → `#forwardFacadeEvents`
-  → `#publishReady`。**新接线放进它所属的阶段，绝不要把 `#init` 养回 269 行。**
+- `element/scene-editor-element.ts` 是一个刻意保留的大聚合类（加载编排、解码器装配、模式投影、
+  DOM 契约本身）。已有四个助手外置 —— 新代码请落到对应模块，不要加回 element：
+  `slot-chrome.ts`、`viewer-attributes.ts`、`attribute-math.ts`、`session-gate.ts`。
+  **connect 装配已拆成七个命名阶段** —— `#mountCanvas` → `#createRuntime` → `#pushInitialState`
+  → `#wireInput` → `#wireViewport` → `#forwardFacadeEvents` → `#publishReady`。
+  **新接线放进它所属的阶段，绝不要把 `#init` 养回巨石方法。**
   `#forwardFacadeEvents` 是一张扁平转发表，刻意不拆 —— 不要为了行数去切它。
-  已有三块外置，新代码请落到对应模块，不要加回 element：
-  - `element/slot-chrome.ts` —— poster / 进度条 / 错误浮层 / 热点锚点。element 只保留四个公开转发
-    （`queryHotspot`、`updateHotspot`、`dismissPoster`、`refreshSlots`），并持有 `#contentLoaded`，
-    由槽位模块经 host 回调读取。
-  - `element/viewer-attributes.ts` —— 属性 → runtime 投影（environment、alt、display、shadow、
-    camera pose 与 policy、playback、`touch-action`）。它持有「已应用姿势」签名；element 持有
-    「何时应用」（connect、load、属性变化）、五成员 host，以及共用 `commitCamera` /
-    `clampFieldOfView` 的四个命令式相机 setter。
-    **新增一个 viewer 属性 = 这里加一个方法 + `attributeChangedCallback` 里加一行。**
-  - `element/attribute-math.ts` —— 本层的基础：轨道几何（`orbitFromCamera` /
-    `cameraFromOrbit`）与属性解析器（`parseVector3`、`parseOrbitToken`、`parseAngle`）。
-    `slot-chrome` 与 `viewer-attributes` 都 import 它；它不从 `element/` 里 import 任何东西。
-  **不要**外置加载流水线（139 行但触碰 17 个跨簇字段），也不要外置公开转发层 —— 两者都没有干净的接缝。
-- `three/three-runtime.ts` 有 **1 747 行**：`RuntimeContract` 实现 + 一层扁平转发，按 9 个分节
-  组织（Engine seams / RuntimeContract / Viewer-side extras / Selection / Variants /
-  Embedded cameras / Morph / Animation / Internals）。转发层刻意扁平 —— 不要为了行数去切。
+  **新增一个 viewer 属性 = `viewer-attributes.ts` 里加一个方法 + `attributeChangedCallback` 里加一行。**
+  **不要**外置加载流水线或公开转发层 —— 两者都没有干净的接缝。
+- `three/three-runtime.ts` 是 `RuntimeContract` 实现 + 一层扁平转发，按 9 个分节组织
+  （Engine seams / RuntimeContract / Viewer-side extras / Selection / Variants /
+  Embedded cameras / Morph / Animation / Internals）。转发层刻意扁平 —— 不要为了行数去切它。
 - **装配在 `three/assembly.ts`**（`createRigSet`）。创建顺序是有约束的，且只在这一处可审：
   lighting → renderer → environment → camera rig → render loop → picker → animation → morph →
   batcher + resources → object store → display / explode / contact shadow → gizmo。
@@ -233,11 +235,10 @@ lockfile 旧、pnpm 想整目录清空重建。非交互 shell 下请绕过 pnpm
   `apps/playground/src/vent/main.ts`；0.7.0 把它搬到这里，公开面收敛成三个入口。它**不在**
   npm 包里、**没有**单测，只靠 playground 的 `tsc --noEmit` 与 `vite build` 兜着。
   不要把它的任何符号重新导出成包入口。
-- **不变式 1–3 由 `scripts/check-boundaries.mjs` 把关**（`pnpm test:boundaries`），已接进
-  `pack-smoke` 这个 CI job。它遍历 `src/`、区分静态/懒加载/纯类型引用，一秒内报出 B1/B2/B3 违规。
-  改动跨层 import 后先跑它：往 `core/` 里加一个 `three` import 能通过 `pnpm typecheck`，
-  否则只表现为一个莫名其妙的测试环境报错。注意它按**全图**判环，所以**纯类型**的环在这里
-  会红，而 `tsc` 是绿的。当前基线：85 文件 / 290 条边 / 0 循环。
+- **不变式 1–3 与 Playground 边界由 `scripts/check-boundaries.mjs` 把关**（`pnpm test:boundaries`），
+  已接进 `pack-smoke` 与 `publish` 两个 CI job。它遍历 SDK（`B1`–`B4`）与 Playground（`P1`–`P4`），
+  抓跨层泄漏、`index.ts` 静态拉 `three`、以及 `tsc` 漏掉的纯类型环。实时数字跑
+  `pnpm test:boundaries` 看，不在文档里写死。
 
 ---
 

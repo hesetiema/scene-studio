@@ -1,13 +1,15 @@
 # TODOS
 
-仓库当前版本号为 `0.9.0`（待推 `0.9.0` tag 发布）；线上 `latest` 一律以 `npm view @scenio/scene-editor dist-tags` 为准。
+仓库当前版本号为 `0.9.0`（**尚未发到 npm**：`npm view @scenio/scene-editor dist-tags` 实测 `latest` 为 `0.8.0`）。`0.9.0` tag 在**本地**已存在但指向 `0598b33`（Phase 0–3 之前的提交），**origin 上没有该 tag**——发版前必须先移动/重建本地 tag，见 §〇 顶部提示。
 技术架构、设计取舍与实测基准见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；面向 `1.0.0` 与大场景演进的五层最小熵增顶层设计及改进审计见 [docs/TOP_LEVEL_ARCHITECTURE.md](docs/TOP_LEVEL_ARCHITECTURE.md)。
 
-> 当前基线（实测）：SDK 单测 **572 用例 / 60 文件** + playground 单测 **66 用例 / 7 文件**（合计 **638 用例 / 67 文件**），e2e **17 用例 / 8 spec**，`test:boundaries` = SDK **87 文件 / 295 边 / 0 循环 / 0 违规**（20 条许可懒引用）+ Playground **58 文件 / 123 边 / 0 循环 / 0 违规**，`test:release` 与 `test:pack` 全部通过。
+> 当前基线（实测）：SDK 单测 **581 用例 / 62 文件** + playground 单测 **66 用例 / 7 文件**（合计 **647 用例 / 69 文件**），e2e **17 用例 / 8 spec**，`test:boundaries` = SDK **87 文件 / 296 边 / 0 循环 / 0 违规**（25 条许可懒引用）+ Playground **58 文件 / 123 边 / 0 循环 / 0 违规**，`test:release` 与 `test:pack` 全部通过。SDK 单测在 `isolate: false` 下约 12 s（原逐文件隔离约 58 s）。
 
 ---
 
-## 〇、`0.9.0`（待推 tag 发布）
+## 〇、`0.9.0`（本地 tag 未推；待发）
+
+> **发版前必读**：本地 `refs/tags/0.9.0` 指向 `0598b33 chore(release): prepare 0.9.0`，之后已有 5 个提交（Phase 0–3 + 文档）与工作区改动尚未进 tag；`git push origin 0.9.0` 会发布**旧代码**。发布前在最终提交上执行 `git tag -f 0.9.0 && git push origin 0.9.0`（或删旧 tag 重建）。
 
 自 `0.8.0` tag（2026-11-27）以来完成并准备随 `0.9.0` 发布的全部改动：
 
@@ -60,8 +62,8 @@
 
 ### 推荐优先推进
 
-1. **推送 `0.9.0` tag 完成 OIDC 发布**：版本号与发布门禁已就绪，确认提交后由维护者 `git tag 0.9.0 && git push origin 0.9.0` 触发自动发包。
-2. **Vitest 单测提速**：SDK 60 个测试文件当前耗时 ~75s（其中 `environment` 占 76%，每个文件独立起 worker 约 6.7s）。可在保证 node/happy-dom 隔离的前提下按目录分组或优化 pool 配置，改善本地开发与 CI 反馈速度。
+1. **推送 `0.9.0` tag 完成 OIDC 发布**：版本号与发布门禁已就绪；注意本地旧 `0.9.0` tag 指向 `0598b33`（见本章顶部），须在最终提交上 `git tag -f 0.9.0` 后再 `git push origin 0.9.0`，由维护者明确执行。
+2. **已完成：Vitest 单测提速**：SDK 配置改为 `pool: "threads"` + `isolate: false`（无 `vi.mock`，happy-dom 文件按文件切换环境，SSR 测试仍保持 node），在本机从 58 s 降到约 12 s（581 用例全绿）。若后续引入模块 mock，需重新评估隔离。
 3. **迈向 `1.0.0` API 冻结前评审**：`BatchTransformCommand` 导出对称性、`RuntimeContract` 六大能力域与 `ResolvedAssetHandle` 契约已在 Phase 0 收口；剩余工作为冻结前最后一次审查元素层与 facade 方法命名对称性及 `1.0.0` semver 承诺。
 
 ### 已知延后 / 暂未排期

@@ -8,7 +8,7 @@
 
 ## 1. 定位
 
-一个仓库、一套文档模型，两种产品形态：
+一个仓库、一套文档模型，三种使用形态（查看器 / 编辑器 / headless）：
 
 | 形态 | 入口 | 用途 |
 |---|---|---|
@@ -46,17 +46,19 @@
 ```
 
 三入口：`.`（core）、`./element`、`./three`（SDK 不附带样式，元素布局由宿主负责）。约束是硬的：
-**`three` 的静态 import 只出现在 `src/three/`、`src/assets/` 下**；`element/` 只经
-动态 import 触碰 addon；core 与 runtime 不感知渲染器（`scripts/check-boundaries.mjs` 同时守护 SDK 的 B1–B3 与 Playground 的 P1–P4 规则）。
+**`three` 包的静态 import 只出现在 `src/three/`、`src/assets/` 下**；`element/` 不直接 import
+`three` 或 addon（addon 只经动态 import），但它的默认 runtime 来自 `three/` 适配层，所以
+`./element` 会按设计静态带入 `three`（peer）；无头 `.` 入口则保证零 `three`。core 与 runtime
+不感知渲染器（`scripts/check-boundaries.mjs` 守护 SDK 的 B1–B4 与 Playground 的 P1–P4 规则）。
 BIM / FBX / Revit 加载与宿主 OPFS 大文件缓存均不属于 SDK：前者在 `apps/playground/src/vent/bim/`，后者在 `apps/playground/src/studio/storage/`（通过 `AssetResolver` + `ResolvedAssetHandle` 租约接缝对接）。
 
 | 层 | 目录 | 规模 |
 |---|---|---|
-| core | `src/core/`（schema、迁移、层级、命令、历史） | 1 438 行 |
-| runtime 契约 | `src/runtime/`（facade、controller、selection、plugin、FakeRuntime） | 2 491 行 |
-| element | `src/element/`（element 2 252 行 + slot-chrome 636 + viewer-attributes 651 + attribute-math 108） | 3 760 行 |
-| three | `src/three/`（`three-runtime.ts` 1 747 行 + `assembly.ts` 装配 + `viewer/` 21 个单职责模块 + `viewer/instancing/` 三个合批部件） | 8 911 行 |
-| assets | `src/assets/`（cache、loader、variants、解码器懒装配） | 1 399 行 |
+| core | `src/core/`（schema、迁移、层级、命令、历史） | 1 459 行 |
+| runtime 契约 | `src/runtime/`（facade、controller、selection、plugin、FakeRuntime） | 2 675 行 |
+| element | `src/element/`（element 2 475 行 + slot-chrome 648 + viewer-attributes 652 + attribute-math 109 + session-gate 120） | 4 121 行 |
+| three | `src/three/`（`three-runtime.ts` 1 865 行 + `assembly.ts` 装配 + `viewer/` 21 个单职责模块 + `viewer/instancing/` 三个合批部件） | 9 228 行 |
+| assets | `src/assets/`（cache、loader、variants、解码器懒装配） | 1 631 行 |
 
 ---
 
@@ -85,7 +87,7 @@ BIM / FBX / Revit 加载与宿主 OPFS 大文件缓存均不属于 SDK：前者�
 | 19 | **光照预设是数据，不是行为** | `LIGHTING_PRESETS` 按文档 `view.lights` 的形状导出四套参考布光；应用路径仍是宿主的 `setViewState`（预设因此和其他灯光编辑一样持久化）。有自己审美的宿主定义同形状的表，包不提供注册机制 | 参考值而非真理：预设表不进撤销栈、不进 schema，纯粹省掉「每个宿主抄一遍 4 行光参数」 |
 | 20 | **首页「先查看、再编辑」是宿主的决定，不是 SDK 的第二套模式** | 宿主文档本来推导 `mode="editor"`，playground 在元素升级前把 `mode` 钉成 `viewer`，让首个 runtime 就以 `interactive: false` 建出来；顶栏开关只写 `el.mode` + `body[data-studio-mode]`，`mode.css` 负责收起控制面板 / 状态栏 / 保存。e2e 与视觉夹具用 `?mode=editor` 显式保留编辑态 | 隐藏面板会改变视口宽高比，SDK 的 `resize()` 只更新 `camera.aspect` 不重新取景；宽模型在切入编辑时可能略被裁切，按 `F` 重新取景即可。切换不写文档、不进撤销栈 |
 | 21 | **`?demo=` 场景体系整体移除，回归回到单测 + 主页面 e2e** | hub 索引与六个能力场景、`src/scenarios/`（router + 场景模块 + markup 片段）、`demo.css` 以及 25 个 e2e 用例全部删除；`minimal.html` 只保留同步执行的最小接入示例，裸页不再携带场景片段字符串（入口此后仍会增长：`vent-demo.html` 是 BIM 双视图，`embed.html` 是纯声明式嵌入，见 `apps/playground/README.md`） | 宿主契约面（headless facade、多选命令、迁移/校验、`assetResolver` 信任边界、声明式属性与 hotspot）改由 SDK 单测覆盖，浏览器侧只留首页 / minimal / perf 的 e2e；声明式属性当时因此失去真实浏览器里的端到端断言，2026-11 由 `e2e/embed.spec.ts`（属性 → 运行时、progress→load→poster 顺序、viewer 不选中、hotspot 回路）补回 |
-| 22 | **逐帧扩展点是可选契约方法，并与按需渲染共用同一个 rAF** | 宿主动画（自研 shader 的时间 uniform、相机运镜、粒子）过去只能自己开一个 rAF 抢帧，与 SDK 的阻尼/缓动/动画互相踩，`render()` 又不在契约上。`onFrame(cb)` 插在 mixer 之后、draw 之前，所以一帧只画一次、clip 与宿主运动同帧 | `frame-loop.ts` 成为**唯一** rAF 所有者，`shouldRun()` = 有 clip 在播或有订阅者，最后一个退订就停车；帧循环复用同一个 `{ delta, elapsed }` 对象（回调不许留引用），无 rAF 环境（node 单测）直接不排 |
+| 22 | **逐帧扩展点是可选契约方法，并与按需渲染共用同一个 rAF** | 宿主动画（自研 shader 的时间 uniform、相机运镜、粒子）过去只能自己开一个 rAF 抢帧，与 SDK 的阻尼/缓动/动画互相踩，`render()` 又不在契约上。`onFrame(cb)` 插在 mixer 之后、draw 之前，所以一帧只画一次、clip 与宿主运动同帧 | `frame-loop.ts` 成为**唯一** rAF 所有者，`shouldRun()` = 有 clip 在播、有 `onFrame` 订阅者或相机几何仍需推进（缓动/阻尼/转台），最后一个退订就停车；帧循环复用同一个 `{ delta, elapsed }` 对象（回调不许留引用），无 rAF 环境（node 单测）直接不排 |
 | 23 | **渲染器可以异步构造，降级必须说话** | `rendererFactory` 返回 Promise 时只能用 `await ThreeRuntime.create(options)`：先 `init()` 再进构造，否则 WebGPU 这类必须先 `await` 的渲染器只能让宿主自己猜时序。`rendererBackend` 说清谁在画，`capability-degraded`（`ibl` / `webgpu` / `contact-shadow`，每个能力最多一次）替掉过去的三处静默跳过 | 多一个静态工厂方法 + 一个事件；元素的 `runtimeFactory` 仍必须同步，要 WebGPU 就在工厂里先 await 再返回；降级事件不是 `error` 的替代——场景确实画出来了，只是少了一部分 |
 | 24 | **`custom` 节点：文档只存工厂名与参数，内容由宿主造** | 紧 schema 不可能像 r3f 的 `extend()` 那样容纳任意 three 类；与其把 schema 长成 three 的镜像，不如留一个受控出口：`type: "custom"` + `factory` + `params`（opaque），`registerObjectFactory(name, factory)` 在 mount 时查表。schema 因此仍是可校验、可迁移、可导出的 | 缺工厂是**响亮失败**：`loadDocument` 逐对象报 error 并继续装载其余对象，`addObject` 直接 reject——不画占位体。代价是 `params` 不进校验层（工厂自己判断）、custom 对象不参与合批（指纹不认识它）、导出的 glTF 是工厂当时的样子而非文档可重建的东西 |
 
@@ -96,14 +98,14 @@ BIM / FBX / Revit 加载与宿主 OPFS 大文件缓存均不属于 SDK：前者�
 
 1. **双形态单内核**：`<scene-editor src>` 与完整编辑器共用同一文档/历史/选择链路，没有 fork；**形态差异落到 `mode`**——同一份文档加 `mode="viewer"` 就丢掉 gizmo、点选和编辑快捷键，`ThreeRuntime` 连 TransformControls 都不加载（`interactive: false`），因此查看器页面不存在"被误选中的坐标轴"。
 2. **model-viewer 语义级对标**：`camera-orbit`/`field-of-view`/`auto-rotate`/`reveal`/`poster`/hotspot/`variant-name`/`camera-name`/`shadow-*` 等同名同义；取景复刻 `updateFraming()`，接触阴影复刻 `Shadow` 算法（地面正交相机朝上 + 高度写 alpha）。并排对照结论见 [TODOS.md](../TODOS.md) 第三节（对照页已移除）。
-3. **可测性作为一等功能**：SDK **572 个单测（60 个文件）**覆盖用户可见契约——元素属性与事件、会话门禁、文档模型与迁移、资产解析与租约、异步竞态守卫、headless facade、批量变换、统一帧合批与 WebGL 上下文恢复；playground 另有 **66 个单测（7 个文件）**，覆盖 `vent/graph`、`studio` 统一历史时间线与 OPFS 大文件缓存引擎。`FakeRuntime` 让编辑器逻辑不需要浏览器。
+3. **可测性作为一等功能**：SDK **581 个单测（62 个文件）**覆盖用户可见契约——元素属性与事件、会话门禁、文档模型与迁移、资产解析与租约、异步竞态守卫、headless facade、批量变换、统一帧合批与 WebGL 上下文恢复；playground 另有 **66 个单测（7 个文件）**，覆盖 `vent/graph`、`studio` 统一历史时间线与 OPFS 大文件缓存引擎。`FakeRuntime` 让编辑器逻辑不需要浏览器。
 4. **质量门禁分层**：单测（three 版本矩阵）→ critical e2e → 视觉回归（SwiftShader、仅 canvas、1% 容差）→ 性能门禁（含 unload-zero 硬断言）→ `npm pack` 消费者冒烟 → 发布元数据一致性。
 5. **卸载零泄漏是断言，不是愿望**：`perf.spec.ts` 要求 `flushDisposers()` 后对象表清空、几何计数回到基线。
 6. **失败是可见状态**：`error` 事件之外还有 `slot="error"`（无该 slot 时自绘消息），空白画布不再是一种"正常结果"。
 7. **踩坑被固化成规则**：例如 `touch-action` 会被两个 three addon 在 `connect()` 里硬写 `none`，于是有了 `touch-action-owner.ts`（观察者纠偏，同值不重写）；阻尼收敛循环自己不动 `update()`，避免一帧衰减两次。
 8. **5 000 个对象 = 13 次 draw call，而且还能被剔除**：同几何同材质的实例自动合成按空间分块的 `InstancedMesh`（`perf.html?instancing=0` 可同页对照），5k 场景 p95 从 28.1 ms 回到 17.0 ms（vsync 到顶）、装载从 536 ms 降到 288 ms，近景只提交 18 432 个三角形而不是全部 60 000；而对象仍然可点选、可拖动、可导出、可撤销。取舍写在决策 12 与 §6。
 9. **同一份文档的资源开销随规模变平**：占位体几何/材质按内容共享，5 000 个盒子只分配 1 个 buffer + 1 个材质（JS 堆 26.5 MB → 11.0 MB，`perf.html` 断言 `geometries === 1`）；资产内部同材质 mesh 静态合并（200 → 1 个 mesh，约 25 ms）；拾取对 >2 000 三角形的网格自动上 BVH（130 560 三角形：单次拾取 12.0 ms → 0.10 ms，BVH 33 kB gzip 动态加载）。
-10. **小包体、小权限**：core 入口 gzip 15.4 kB（含解码器装配与光照预设，解码器本体不在包里）；`three` 是 peer，不打包；元素路径默认不引外部资源（内置中性影棚 IBL、内置解码器以外零网络）。压缩资产是唯一的例外，而且要显式写 `decoder-path` / `decoder-cdn` 才会发生。
+10. **小包体、小权限**：core 入口 gzip 18.5 kB（含解码器装配与光照预设，解码器本体不在包里）；`three` 是 peer，不打包；元素路径默认不引外部资源（内置中性影棚 IBL、内置解码器以外零网络）。压缩资产是唯一的例外，而且要显式写 `decoder-path` / `decoder-cdn` 才会发生。
 
 ---
 
@@ -116,14 +118,14 @@ BIM / FBX / Revit 加载与宿主 OPFS 大文件缓存均不属于 SDK：前者�
 
 | 入口 | 原始 | gzip |
 |---|---|---|
-| `@scenio/scene-editor`（core：`index` + `create-scene-editor` + 事件总线 + 解码器装配 + 光照预设数据） | 54.2 kB | **15.4 kB** |
-| `@scenio/scene-editor/element`（全链路：core + element + three 适配，three 外部化） | 169.2 kB | **48.4 kB** |
-| `@scenio/scene-editor/three`（适配层 chunk 本体，含合批 / 资源共享 / 拾取 / 导出 / 着色与分解 rig） | 84.1 kB | 24.4 kB |
-| `three-mesh-bvh` 动态 chunk（仅点击重网格时下载） | 124.6 kB | 32.7 kB |
+| `@scenio/scene-editor`（core：`index` + `create-scene-editor` + 事件总线 + 解码器装配 + 光照预设数据） | 65.6 kB | **18.5 kB** |
+| `@scenio/scene-editor/element`（全链路：core + element + three 适配，three 外部化） | 201.3 kB | **56.1 kB** |
+| `@scenio/scene-editor/three`（适配层 chunk 本体，含合批 / 资源共享 / 拾取 / 导出 / 着色与分解 rig） | 106.5 kB | 31.4 kB |
+| `three-mesh-bvh`（动态 `import()` 的外部依赖，仅点击重网格时加载） | 不打进包体 | 不打进包体 |
 
-口径：core = `index` + `create-scene-editor` + `typed-event-bus`；element 全链路 = 上面三块 + `element-entry` + `three-runtime`（GLTF/OBJ 导出器与 BVH 都不在内，它们是动态 import）。
+口径：core = `index` + `create-scene-editor` + `latest-task-guard`；element 全链路 = 上面三块 + `element-entry` + `three-runtime`（GLTF/OBJ 导出器、BVH 与 `three` 本身都不在内，它们是动态 import 或 peer）。数字为 `vite build` 后按各入口静态依赖闭包逐个文件 gzip 求和（gzip -9，单文件名未压缩，与 CDN 传输口径略有差异）。
 
-`mode` / 错误态 / 裁剪面推导 / 解码器装配 / 实例合批（含空间分块）合计给 element 全链路带来约 4 kB gzip；本轮的资源共享、资产静态合并与拾取加速再加约 2.3 kB（BVH 本体走动态 chunk，不进包体）；viewer 不再加载 TransformControls，冷启反而更快（见 5.3）。
+`mode` / 错误态 / 裁剪面推导 / 解码器装配 / 实例合批（含空间分块）合计给 element 全链路带来约 4 kB gzip；上一轮的资源共享、资产静态合并与拾取加速再加约 2.3 kB（BVH 走动态 import，不进包体）；viewer 不再加载 TransformControls，冷启反而更快（见 5.3）。
 
 ### 5.2 场景规模（`apps/playground/perf.html`，1k/5k 个盒子）
 
@@ -170,7 +172,7 @@ BIM / FBX / Revit 加载与宿主 OPFS 大文件缓存均不属于 SDK：前者�
 
 | 层 | 数量 | 耗时 |
 |---|---|---|
-| 单元测试（vitest） | SDK **572 通过 / 60 文件** + playground **66 通过 / 7 文件**（合计 **638 通过 / 67 文件**） | SDK ≈75 s / PG ≈3 s |
+| 单元测试（vitest） | SDK **581 通过 / 62 文件** + playground **66 通过 / 7 文件**（合计 **647 通过 / 69 文件**） | SDK ≈12–20 s（`isolate: false`；原逐文件隔离 ≈58 s）/ PG ≈5 s |
 | e2e（Playwright：critical / decoders / embed / examples / variants / viewer / visual / perf） | **17 用例 / 8 个 spec**（`critical-flows` 3 / `decoders` 2 / `embed` 1 / `examples` 3 / `perf` 1 / `variants` 1 / `viewer-mode` 1 / `visual` 5；visual / perf 为独立项目） | CI 三个 job |
 | 视觉基线 | 4 张 canvas-only 截图 | SwiftShader |
 | 性能门禁 | 本地 p95 ≤ 40 ms、首帧 ≤ 3 s（设计目标 2 s，见 5.2 末段）；CI（SwiftShader）≤ 500 ms / ≤ 15 s，unload-zero 精确断言 | — |
@@ -179,7 +181,7 @@ BIM / FBX / Revit 加载与宿主 OPFS 大文件缓存均不属于 SDK：前者�
 
 ```bash
 pnpm install && pnpm build
-pnpm test                 # 638 单测（SDK 572 + playground 66）
+pnpm test                 # 647 单测（SDK 581 + playground 66）
 pnpm test:perf            # 1k 对象：首帧、p95、draw calls、unload-zero
 pnpm test:e2e:visual      # 视觉回归（需 Playwright 浏览器）
 # 手工：pnpm --filter @scenio/playground dev → http://127.0.0.1:3000/perf.html?objects=5000

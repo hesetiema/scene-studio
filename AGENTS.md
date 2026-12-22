@@ -6,11 +6,13 @@ Guidance for AI coding agents in this repo. This file is deliberately narrow: it
 things you can break **silently** — layering rules, invariants, and gotchas where "looks fine, tests
 pass" is still wrong.
 
-**Process rules are not in this file.** Read-only vs write separation, irreversible-action approval,
-risk grading (L0–L3), the evidence format, investigation and review protocols live in the repo wiki,
-[AI 开发规则（Agent 必读）](https://github.com/hesetiema/scene-studio/wiki/AI-%E5%BC%80%E5%8F%91%E8%A7%84%E5%88%99%EF%BC%88Agent-%E5%BF%85%E8%AF%BB%EF%BC%89).
-On conflict that document wins — it ranks itself above `AGENTS.md` in its §0 precedence order, and it
-delegates repo-specific facts to this file.
+**Process rules summary (offline-safe):** Full process rules live in the repo wiki,
+[AI 开发规则（Agent 必读）](https://github.com/hesetiema/scene-studio/wiki/AI-%E5%BC%80%E5%8F%91%E8%A7%84%E5%88%99%EF%BC%88Agent-%E5%BF%85%E8%AF%BB%EF%BC%89)
+(which ranks above `AGENTS.md` on conflict). Core non-negotiables inlined here for offline/sandboxed agents:
+- **Read-only vs write separation**: Do not modify files or run mutating commands during pure investigation/review tasks unless explicitly authorized.
+- **Irreversible actions**: Never run `npm publish`, `git push --force`, destructive resets, or tag pushes without explicit human confirmation.
+- **Risk grading (L0–L3)**: Pause and confirm before changing public APIs, document schemas, build exports, or repo invariants.
+- **Verification evidence**: Report only commands actually run and observed in this session; never claim a check passed without running it.
 
 Everything else lives in the human docs, don't duplicate it:
 
@@ -18,8 +20,11 @@ Everything else lives in the human docs, don't duplicate it:
 |---|---|---|
 | [README.md](README.md) | EN | What the product is, the two usage shapes, the gate table |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 中文 | Layers, 24 design decisions with trade-offs, measured benchmarks, known limits |
+| [docs/TOP_LEVEL_ARCHITECTURE.md](docs/TOP_LEVEL_ARCHITECTURE.md) | 中文 | Five-layer minimal-entropy blueprint (Phase 0–3 / A1–A10) |
 | [TODOS.md](TODOS.md) | 中文 | What's done, what's left, **explicit non-goals (§4)** |
+| [CHANGELOG.md](CHANGELOG.md) | EN | Version-by-version release notes |
 | [packages/scene-editor/API.md](packages/scene-editor/API.md) | EN | Every public symbol |
+| [packages/scene-editor/llms.txt](packages/scene-editor/llms.txt) | EN | Token-efficient downstream AI reference & guardrails |
 | [apps/playground/README.md](apps/playground/README.md) | EN | Reference host, module map, local data prep |
 
 ## What this repo is
@@ -70,22 +75,24 @@ don't hand-delete `node_modules` to get past it.
 
 Breaking one of these is a regression, not a refactor. Where a check exists, it's named.
 
-1. **Layer direction is one-way.** `core` ← `runtime` ← {`element`, `three`}. Measured today:
-   **85 files, 290 static internal edges, 0 cycles, 0 violations** — keep the cycle count at 0.
-   `Transform` now lives in `core/document/schema.ts` (re-exported by `runtime/runtime-contract.ts`),
-   so there are no remaining `core → runtime` edges.
+1. **Layer direction is one-way.** `core` ← `runtime` ← {`element`, `three`}. Keep the cycle count at
+   **0** across both SDK (`B1`–`B4`) and Playground (`P1`–`P4`) — run `pnpm test:boundaries` for live counts.
+   `B4` also enforces that the headless `.` entry (`src/index.ts`) never statically reaches `three`.
+   `Transform` lives in `core/document/schema.ts` (re-exported by `runtime/runtime-contract.ts`).
 2. **`core/` and `runtime/` must not import `three`.** The unit suite runs in vitest
    `environment: "node"` with `FakeRuntime`, no GPU and no DOM — a `three` import in `core` breaks
    the whole suite. That failure *is* the alarm, so don't "fix" it by adding a DOM environment.
-3. **`three` gets imported statically in exactly two places:** `src/three/*` (the adapter) and
-   `src/assets/*` (decoder assembly + glTF loader). It is a
-   **peer** dependency, externalized in `vite.config.ts` — never bundle it, never add it to
-   `core`/`runtime`. `element/` sits right at the edge: it must reach three only through a lazy
-   `import()` (see `lazyGltfLoader()`), never a static `import … from`, so the element entry does not
-   pull three at module scope. 20 such lazy addon edges exist today and are sanctioned.
+3. **The `three` package is imported statically in exactly two places:** `src/three/*` (the adapter)
+   and `src/assets/*` (decoder assembly + glTF loader). It is a **peer** dependency, externalized in
+   `vite.config.ts` — never bundle it, never add it to `core`/`runtime`. `element/` never imports
+   `three` or its addons directly: addons arrive only through a lazy `import()` (see
+   `lazyGltfLoader()`), while the element's default runtime is reached through
+   `../three/three-runtime` — so `./element` does statically pull the three layer (and the peer
+   `three` package) at module scope, by design. The headless `.` entry is the one guaranteed to
+   stay three-free (`B4`). Sanctioned lazy addon edges are listed by `pnpm test:boundaries`.
    > BIM loading used to live here as `src/bim/` (4 files importing three) and pulled the whole SDK
    > into an FBX/Revit dependency for one consumer. It now lives in `apps/playground/src/vent/bim/`.
-   > Rule 3 above is enforced by `scripts/check-boundaries.mjs` (B1).
+   > Rule 3 above is enforced by `scripts/check-boundaries.mjs` (B1, plus B4 for the `.` entry).
 4. **`RuntimeContract` is the only rendering seam.** New runtime capability → new **optional**
    member on the interface (plus a fallback in `FakeRuntime`). A required member breaks every
    custom runtime and every test at once.
@@ -104,14 +111,17 @@ Breaking one of these is a regression, not a refactor. Where a check exists, it'
    panel slots, no CRDT — all three are explicit non-goals in TODOS.md §4. The public surface is
    closed on purpose: domain loading that serves one product goes in `apps/`, not behind a new
    subpath.
-10. **Rendering is on demand, so every pixel-changing setter asks for a frame.** `ThreeRuntime`
-    draws from `#render()` (the rAF loop only runs while a clip plays); a setter that alters what
-    the canvas shows must end with `this.#render()`, as `setMaterial`, `setMorphInfluence`,
-    `setCameraByName` and `applyViewState` do. `setVariant` did **not** until 2026-11: the material
-    slot swapped correctly while the canvas kept the *previous* variant's pixels until the camera
-    moved — it read as "the switch did nothing", and a quick A→B→C sequence showed whichever pick
-    was painted last. `e2e/variants.spec.ts` guards it on pixels (no camera interaction needed),
-    because a `mesh.material` assertion passes on the broken build.
+10. **Rendering is on demand via unified `FrameLoop` + `RenderDirty` coalescing.** `ThreeRuntime`
+    schedules draws through `FrameLoop` + `RenderDirty` (the rAF loop runs only while an animation
+    plays, `onFrame` has subscribers, or `cameraRig.needsFrame` is true); every pixel-changing setter
+    must request a frame (`this.#render()`), as `setMaterial`, `setMorphInfluence`, `setCameraByName`,
+    `applyViewState`, and `setVariant` do. `e2e/variants.spec.ts` guards `setVariant` on pixels.
+11. **Phase 0–3 reliability seams:**
+    - `SessionGate` (`element/session-gate.ts`) is the single gatekeeper for edit/view/exporting state
+      and `keyboard-shortcuts="auto|none"`.
+    - `LatestTaskGuard` (`runtime/latest-task-guard.ts`) prevents stale async completions (e.g. `EnvironmentRig`).
+    - `AssetResolver` supports `ResolvedAssetHandle` (`{ url, formatHint?, release?() }`); always call `release()` idempotently on dispose/error/abort.
+    - Host offline caching (OPFS + IDB in `apps/playground/src/studio/storage/`) stays strictly in the host app, never inside the SDK.
 
 ## Adding a public export subpath — four places, all required
 
@@ -156,19 +166,10 @@ stale `dist`.
 - **E2E:** Playwright. **Use `127.0.0.1`, never `localhost`** — the dev server binds IPv4 only.
 - **Visual baselines:** canvas-only, SwiftShader, 1% tolerance. Refresh with
   `pnpm test:e2e:visual --update-snapshots` and commit the PNGs.
-- **`@scenio` is the live scope** (`0.9.0` is the repo version;
-  `npm view @scenio/scene-editor dist-tags` says what is actually live). **Never run `npm publish` on your own
-  initiative** — it is irreversible and outward-facing; ask the human, who holds the credentials.
-  Releases themselves are automated: push a tag equal to the package version and `publish.yml` publishes
-  it, authenticated by **npm trusted publishing (OIDC)**. There is no npm token in this repo and no OTP
-  step; the trust is bound on npmjs.com to this repo plus the workflow filename. If that binding is
-  missing the workflow fails with a hint rather than falling back to a token — and a granular token could
-  not finish the job anyway, since `npm stage approve` needs a human TOTP code. A probe result of
-  `404 OIDC token exchange error - package not found` means the npm-side trusted publisher config did
-  **not** match these claims (not that the package is missing); npm does not validate those fields on
-  save. Job logs need admin rights, so the workflow reports the diagnosis through `::notice::` /
-  `::error::` annotations — the only channel an agent can read anonymously.
-  Version bumps go through `test:release`.
+- **`@scenio` is the live scope** (`0.9.0` is the repo version; check live tags with
+  `npm view @scenio/scene-editor dist-tags`). **Never run `npm publish` on your own initiative** —
+  releases are automated via tag push + npm OIDC trusted publishing (`publish.yml`); see `TODOS.md §五`
+  for trusted publisher config and OIDC troubleshooting. Version bumps go through `test:release`.
 
 ## Traps that have already cost time
 
@@ -190,31 +191,19 @@ stale `dist`.
 
 ## Known weak points (known, accepted — don't "improve" them unasked)
 
-- `element/scene-editor-element.ts` is **2 252 lines**, one class, ~97 public + ~42 private members.
-  It is one aggregation on purpose: load orchestration, decoder assembly, mode projection, the DOM
-  contract itself. It is still the least unit-testable file in the repo.
+- `element/scene-editor-element.ts` is one large aggregation class on purpose (load orchestration,
+  decoder assembly, mode projection, DOM contract). Four helpers have been extracted — put new code
+  where it belongs rather than back into the element: `slot-chrome.ts`, `viewer-attributes.ts`,
+  `attribute-math.ts`, and `session-gate.ts`.
   Connect-time assembly is split into seven named stages — `#mountCanvas` → `#createRuntime`
   → `#pushInitialState` → `#wireInput` → `#wireViewport` → `#forwardFacadeEvents` → `#publishReady`.
-  **Put new wiring in the stage it belongs to; never grow `#init` back into a 269-line method.**
+  **Put new wiring in the stage it belongs to; never grow `#init` back into a monolithic method.**
   `#forwardFacadeEvents` is one flat table on purpose — don't split it for a line count.
-  Three things have moved out; put new code where it belongs rather than back into the element:
-  - `element/slot-chrome.ts` — poster / progress / error overlay / hotspot anchors. The element
-    keeps the four public forwards (`queryHotspot`, `updateHotspot`, `dismissPoster`,
-    `refreshSlots`) and owns `#contentLoaded`, which the slot module reads via a host callback.
-  - `element/viewer-attributes.ts` — attribute → runtime projection (environment, alt, display,
-    shadow, camera pose and policy, playback, `touch-action`). It owns the applied-pose signature;
-    the element owns *when* (connect, load, attribute change) plus the five-member host and the
-    four imperative camera setters that share `commitCamera` / `clampFieldOfView`.
-    **A new viewer attribute is a method here plus one line in `attributeChangedCallback`.**
-  - `element/attribute-math.ts` — the bottom of the layer: orbit geometry (`orbitFromCamera` /
-    `cameraFromOrbit`) and the attribute parsers (`parseVector3`, `parseOrbitToken`, `parseAngle`).
-    Both `slot-chrome` and `viewer-attributes` import it; it imports nothing from `element/`.
-  Do **not** extract the load pipeline (139 lines but 17 cross-cluster fields) or the façade
-  forwards — no clean seam exists for either.
-- `three/three-runtime.ts` is **1 747 lines**: the `RuntimeContract` implementation plus a flat
-  forwarding surface, in nine marked sections (Engine seams, RuntimeContract, Viewer-side extras,
-  Selection, Variants, Embedded cameras, Morph, Animation, Internals). The forwards are deliberately
-  flat — don't split them for a line count.
+  **A new viewer attribute is a method in `viewer-attributes.ts` plus one line in `attributeChangedCallback`.**
+  Do **not** extract the load pipeline or the façade forwards — no clean seam exists for either.
+- `three/three-runtime.ts` is the `RuntimeContract` implementation plus a flat forwarding surface in
+  nine marked sections (Engine seams, RuntimeContract, Viewer-side extras, Selection, Variants,
+  Embedded cameras, Morph, Animation, Internals). The forwards are deliberately flat — don't split them for a line count.
 - **Construction lives in `three/assembly.ts`** (`createRigSet`). The creation order is load-bearing
   and reviewable in exactly one place: lighting → renderer → environment → camera rig → render loop →
   picker → animation → morph → batcher + resources → object store → display / explode / contact
@@ -233,12 +222,9 @@ stale `dist`.
   entry with exactly one consumer; 0.7.0 moved it here so the published surface is three entries.
   It is **not** part of the tarball, has **no unit tests**, and is verified by the playground
   `tsc --noEmit` + `vite build` only. Do not re-export it from the package.
-- **Invariants 1–3 are enforced by `scripts/check-boundaries.mjs`** (`pnpm test:boundaries`), wired
-  into the `pack-smoke` CI job. It walks `src/`, resolves static vs lazy vs type-only specifiers, and
-  reports B1/B2/B3 violations in under a second. Run it before pushing any cross-layer import change:
-  a `three` import added to `core/` passes `pnpm typecheck` and would otherwise only surface as a
-  confusing test-environment error. Note it walks the whole graph for cycles, so a **type-only** cycle
-  fails here even though `tsc` stays green. Current baseline: 85 files, 290 edges, 0 cycles.
+- **Invariants 1–3 & Playground boundaries are enforced by `scripts/check-boundaries.mjs`** (`pnpm test:boundaries`), wired
+  into the `pack-smoke` and `publish` CI jobs. It walks SDK (`B1`–`B4`) and Playground (`P1`–`P4`),
+  catching cross-layer leaks, static `three` pulls in `index.ts`, and type-only cycles `tsc` misses. Run `pnpm test:boundaries` for live counts.
 
 ## When in doubt
 

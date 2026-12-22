@@ -9,19 +9,22 @@
 
 | 层 | 目录 | 行数 | 依赖 three | 职责 |
 |---|---|---|---|---|
-| core | `src/core/` | 1 438 | 否 | 文档 schema、迁移、校验、层级、命令、历史、事件/错误码 |
-| runtime | `src/runtime/` | 2 491 | 否 | facade、controller、选择、插件宿主、事件总线、`FakeRuntime` |
-| element | `src/element/` | 3 760 | 仅懒加载 | 自定义元素：属性、slot、生命周期、模式、错误态、a11y |
-| three | `src/three/` | 8 911 | 是 | `ThreeRuntime`（1 747）+ `assembly.ts`（装配/连线）+ `viewer/` 21 个单职责模块（10 个 `create*Rig`）+ `viewer/instancing/`（fingerprint / chunks / layout） |
-| assets | `src/assets/` | 1 399 | 是 | 缓存（引用计数）、加载器、变体、解码器懒装配 |
-| plugins | `src/plugins/` | 38 | 否 | 插件契约 |
+| core | `src/core/` | 1 459 | 否 | 文档 schema、迁移、校验、层级、命令、历史、事件/错误码 |
+| runtime | `src/runtime/` | 2 675 | 否 | facade、controller、选择、插件宿主、事件总线、`FakeRuntime` |
+| element | `src/element/` | 4 121 | 经由 `three/` 适配层静态引用默认 runtime | 自定义元素：属性、slot、生命周期、模式、错误态、a11y |
+| three | `src/three/` | 9 228 | 是 | `ThreeRuntime` + `assembly.ts`（装配/连线）+ `viewer/` 21 个单职责模块（10 个 `create*Rig`）+ `viewer/instancing/`（fingerprint / chunks / layout） |
+| assets | `src/assets/` | 1 631 | 是 | 缓存（引用计数）、加载器、变体、解码器懒装配 |
+| plugins | `src/plugins/` | 39 | 否 | 插件契约 |
 
-实测（`scripts/check-boundaries.mjs`）：**85 文件 / 290 条静态内部边 / 0 循环 / 0 违规**。
-另有 20 条**被许可的懒引用**（`import()` 形式的 three addon：DRACO/KTX2/Meshopt/GLTF/OBJ/STL/
+> 行数会随改动漂移，只作量级参考；门禁数字一律跑 `pnpm test:boundaries` 取实时值。
+实测：**87 文件 / 296 条静态内部边 / 0 循环 / 0 违规**。
+另有 **25 条被许可的懒引用**（`import()` 形式的 three addon：DRACO/KTX2/Meshopt/GLTF/OBJ/STL/
 HDR/EXR 加载器、OBJ/GLTF 导出器、RoomEnvironment、OrbitControls、TransformControls）。这些不进静态依赖图。
 
-> 硬约束：**`three` 的静态 import 只允许出现在 `three/`、`assets/`**。
-> `element/` 只能懒加载（`lazyGltfLoader()` 是范例）。
+> 硬约束：**`three` 包的静态 import 只允许出现在 `three/`、`assets/`**。
+> `element/` 从不直接 import `three` 或 addon（addon 只经懒加载，`lazyGltfLoader()` 是范例）；
+> 但它的默认 runtime 经 `../three/three-runtime` 取得，所以 `./element` 入口按设计会静态拉入
+> three 适配层（及 peer `three` 包）；只要无头 `.` 入口保持零 `three`（`B4`）。
 > `core/` 与 `runtime/` 完全不碰 three —— 单测跑在 `environment: "node"`，一碰就整套起不来。
 
 ## 2. 十条不变式
@@ -70,32 +73,21 @@ HDR/EXR 加载器、OBJ/GLTF 导出器、RoomEnvironment、OrbitControls、Trans
 
 ## 5. 已知弱点（已知且接受，别顺手重构）
 
-- `element/scene-editor-element.ts` **2 252 行**单 class，约 97 公开 + 约 42 私有成员，
-  聚合了加载编排、解码器装配、模式投影，以及 DOM 契约本身。全仓最难单测。
+- `element/scene-editor-element.ts` 大型单 class 聚合：加载编排、解码器装配、模式投影，以及
+  DOM 契约本身。**四个助手已外置**：`slot-chrome.ts`、`viewer-attributes.ts`、`attribute-math.ts`、
+  `session-gate.ts` —— 新代码落到对应模块，不要加回 element。
   connect 装配已拆七阶段（`#mountCanvas` → `#createRuntime` → `#pushInitialState` →
   `#wireInput` → `#wireViewport` → `#forwardFacadeEvents` → `#publishReady`）——
   **新接线进对应阶段，别把 `#init` 养回长方法**。`#forwardFacadeEvents` 是扁平表，刻意不拆。
-  `element/` 自下而上三层，新代码按此落位：
-  1. `attribute-math.ts`（108 行）—— 轨道几何 `orbitFromCamera`/`cameraFromOrbit` 与属性解析器
-     `parseVector3`/`parseOrbitToken`/`parseAngle`。零 import（除 `ViewState` 类型）。
-  2. `slot-chrome.ts`（636 行）—— poster、进度条、错误浮层、热点锚点。
-     **新的槽位行为加这里**；element 只留四个公开转发 + `#contentLoaded`（经 host 回调读）。
-     公开类型 `HotspotVector/HotspotData/HotspotConfig` 声明在此，由 element 再导出。
-  3. `viewer-attributes.ts`（651 行）—— 属性 → runtime 投影：environment、alt、display、
-     shadow、camera pose/policy、playback、`touch-action`。持「已应用姿势」签名（唯一可变状态）。
-     host 只有 5 个成员：`element`/`runtime()`/`canvas()`/`documentOwner()`/`explicitPause()`。
-     **新增 viewer 属性 = 这里一个方法 + `attributeChangedCallback` 一行。**
-     导出 `commitCamera`/`clampFieldOfView` 供四个公开相机 setter 复用。
-  **验收口径**：三次外置后 `element-entry.d.ts` 与重构前**逐字节相同**、`SceneEditorElement`
-  类声明块逐字节相同；21 条属性路径全部有单测覆盖。
-  不可外置：加载流水线（17 个跨簇字段）、公开转发层 —— 都没有干净接缝。属 L2，需先定验收标准。
-- `three/three-runtime.ts` **1 747 行**（契约实现 + 3–5 行转发，9 个分节），装配已外置到
+  新 viewer 属性 = `viewer-attributes.ts` 加一个方法 + `attributeChangedCallback` 一行。
+  **验收口径**：单测要保持绿；不要外置加载流水线或公开转发层 —— 都没有干净接缝（属 L2，需先定验收标准）。
+- `three/three-runtime.ts`（契约实现 + 3–5 行转发，9 个分节），装配已外置到
   `three/assembly.ts`（`createRigSet`）。剩下的是扁平转发层，**刻意不拆**。
-- `three/viewer/instancing-rig.ts` **463 行**，三个部件外置到 `three/viewer/instancing/`：
+- `three/viewer/instancing-rig.ts`，三个部件外置到 `three/viewer/instancing/`：
   `fingerprint.ts`（内容指纹 + 合批资格）、`chunks.ts`（`InstancedMesh` 槽位/扩容/销毁）、
-  `layout.ts`（纯函数空间排序）。有 29 条特征测试兜底（`test/three/instancing-rig.test.ts`）。
-- `three/viewer/object-store.ts` **753 行**（文档树索引 + 代理生命周期 + 变体/覆盖），
-  有 **43 条特征测试**（`test/three/object-store.test.ts`）。
+  `layout.ts`（纯函数空间排序）。有特征测试兜底（`test/three/instancing-rig.test.ts`）。
+- `three/viewer/object-store.ts`（文档树索引 + 代理生命周期 + 变体/覆盖），
+  有特征测试兜底（`test/three/object-store.test.ts`）。
   **结论：不拆。** 它不在每帧路径上（`sync` 在 instancing 里，store 只在装载/命令时被调用），
   而每个可外置的簇只有 12–100 行（最大是 mounting ≈100 行），外置却要 3–5 个成员的 host
   接口（变体簇就要 `objects`/`assets`/`overrides`/`variantName` 四个共享状态），收益为负。
@@ -105,7 +97,7 @@ HDR/EXR 加载器、OBJ/GLTF 导出器、RoomEnvironment、OrbitControls、Trans
   契约说明随代码走：`apps/playground/src/vent/bim/README.md`。（同目录下的 `vent/graph/` 已在
   `apps/playground/test/vent-graph/` 补齐 5 文件 / 55 条单测。）
 - **import 边界门禁已接入**：`pnpm test:boundaries`（`scripts/check-boundaries.mjs`），
-  在 CI 的 `pack-smoke` job 里跑。基线 85 文件 / 290 边 / 0 循环 / 0 违规。
+  在 CI 的 `pack-smoke` 与 `publish` job 里跑；实时数字看脚本输出，不写死。
 
 ## 6. 约定速查
 

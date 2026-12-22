@@ -32,9 +32,10 @@ apps/playground/
       assets/        资产注册表 + 懒加载 GLTF/Draco/Meshopt
       camera/        取景 / 预设 / 飞向
       interaction/   快捷键
+      storage/       OPFS + IDB 离线大文件缓存引擎（Worker 2PC 写入、租约安全 LRU、孤儿 GC）
       styles/        HUD、欢迎屏、查看/编辑模式样式
       ui/            shell、panels/、HUD、冲突条、拖放、导出
-      viewer/        视图状态与 store、撤销栈、预设、状态 → 引擎
+      viewer/        Q2/Q4 视图状态、统一历史时间线、预设、状态 → 引擎
     vent/     ← vent-demo.html
       main.ts        页面：双视图、图元层装配、包围盒取景、相机
       bim/           结构装载（应用级，不进 SDK）
@@ -63,8 +64,10 @@ fixture for no structural gain; the entry module is one line inside each page's 
 | `src/studio/main.ts` | Composition root: runtime factory, document boot, host save/conflict store, viewer store/controller, `window.__*` e2e hooks |
 | `src/studio/bootstrap.ts` | Deterministic scene documents — built with the SDK's `createDocumentFromAsset` / `createSceneDocument` (the envelope is no longer hand-written) |
 | `src/studio/assets/model-loader.ts` | Asset registry, lazy GLTF/Draco/Meshopt loading, custom file → `SceneDocument`; `.gltf` sidecar inlining delegates to the SDK's `createFileBundleUrl` |
-| `src/studio/viewer/viewer-state.ts` | Single viewer state + store (`ViewerState`) backed by a valtio proxy (vanilla): panels patch it, the controller subscribes, `snapshot()` copies form the undo stack |
-| `src/studio/viewer/history-coordinator.ts` | Unified undo/redo across viewer settings, document commands and camera poses (most-recent-first), plus the capture-phase Ctrl+Z/Ctrl+Y binding |
+| `src/studio/storage/` | Host-side OPFS + IndexedDB large-file offline cache engine (Dedicated Worker `SyncAccessHandle` 2PC writes, zero-copy `getFile()` / Range reads, `navigator.locks` lease-safe LRU eviction, orphan GC) wired via `createOpfsAssetResolver` into SDK `ResolvedAssetHandle` |
+| `src/studio/viewer/viewer-state.ts` | Pure Q2 presentation + Q4 transient playback store (`ViewerStore`, zero external state-lib deps): panels patch it, the controller subscribes, frozen snapshots feed undo/redo |
+| `src/studio/viewer/history-timeline.ts` | Single linear `UnifiedHistoryTimeline` coordinating viewer settings, document commands, and camera poses |
+| `src/studio/viewer/history-coordinator.ts` | Binds `UnifiedHistoryTimeline` to the HUD buttons and Studio hotkeys (Studio sets `keyboard-shortcuts="none"` on `<scene-editor>` instead of capture-phase hijacking) |
 | `src/studio/viewer/viewer-controller.ts` | State → engine: skeleton overlay, backdrop/grid, lighting preset + intensity/colour tuning, camera-follow light, animation transport. Display mode, explode, tone mapping, exposure and the turntable all go through the contract (`setDisplayMode` / `setExplode` / `setToneMapping` / `setExposure` / `setAutoRotate`), never a direct renderer or scene mutation |
 | `src/studio/viewer/presets.ts` | Lighting, backdrop and grid presets — persisted through `view`, applied idempotently |
 | `src/studio/camera/camera-controller.ts` | Frame / presets / fly-to. Preview frames go through `runtime.applyViewState()`; the flight easing is the SDK's `smoothViewTo()` (the document is still written once, after the fade settles). Clip planes and turntable are SDK-owned (`render()` / `setAutoRotate`) — no host-side rAF tickers. A `commit: false` frame reports through `onProgrammaticView` so the undo stack can move its camera baseline without recording a step |
@@ -236,29 +239,13 @@ part of the SDK: a host points `decoder-path` at its own copy or at
   view concerns; they patch `ViewerStore`. `ViewerController` diffs the slice and runs
   a single `update*()` (display, environment, render settings, animation). This is the
   three-gltf-viewer split: `state` → `Viewer#update*` → engine.
-- **Undo/redo has three stacks behind one pair of buttons.** Panel settings live in the
-  valtio store, so `snapshot()` copies give them a history of their own (a continuous
-  slider drag within 400ms collapses to one step; play/pause and turntable are
-  transient and skipped). Document commands stay in the SDK history. Camera poses get
-  a third stack of their own: the SDK deliberately persists `view` without putting it
-  in the command stack (D22), but "I just orbited, Ctrl+Z should take me back" is too
-  strong an expectation to break, so the host samples `view-change` — one event per
-  gesture end, one per settled fly-to — and replays poses through `setViewState()`.
-  The auto-fit after a load and a document load both move the baseline instead of
-  recording a step, so the first undo returns to what the user actually saw. That fit is
-  **committed** (`frameScene(false)`, not a preview) and immediately re-based with
-  `markSaved()`: if only the runtime camera moved, the document would keep the fixture's
-  pose while the screen showed another, and the first camera undo would write the fitted
-  pose into the document — leaving "unsaved changes" on a scene nobody edited. Arrow-key / `+`-`-` orbit goes through `setCameraOrbit()` →
-  `applyViewState()` (by design no event, no dirty) and is therefore not undoable.
-  `HistoryCoordinator` undoes whichever side changed last (timestamps), replays redo in
-  reverse undo order, and owns Ctrl+Z/Ctrl+Y at the window capture phase so the
-  element's own handler never double-undoes. Text fields keep native undo. Editing
-  stays gated: document commands are skipped while `el.mode !== "editor"`, which is what
-  lets viewer mode keep undo for view-only changes. Undo/redo are two icon buttons in
-  the panel header — they apply to every group, so they must not hide inside a
-  collapsible group. The header's `?` button reveals the keyboard map on hover/focus
-  instead of printing it inside 文件与导出.
+- **Undo/redo runs on a single linear `UnifiedHistoryTimeline`.** Panel settings live in
+  `ViewerStore` (Q2/Q4 only; continuous slider drags within 400ms collapse to one step;
+  play/pause and turntable are transient and skipped). Document commands stay in the SDK
+  history, and camera poses sample `view-change` (one event per gesture end / settled
+  fly-to). `HistoryCoordinator` coordinates all three domains through `UnifiedHistoryTimeline`,
+  and Studio sets `keyboard-shortcuts="none"` on `<scene-editor>` so host hotkeys own
+  Ctrl+Z/Ctrl+Y cleanly without capture-phase interception. Text fields keep native undo.
 - **Normalization sits inside an identity wrapper.** `instantiateAsset` overwrites the
   root transform with the document values, so the universal loader's center/scale has to
   live one level below the returned root — otherwise a 154-unit sample snaps back to raw

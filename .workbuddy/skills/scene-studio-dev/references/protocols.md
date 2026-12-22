@@ -61,20 +61,20 @@
 ### 本仓库发版前必跑
 
 ```bash
-pnpm test          # 380 用例 / 37 文件
+pnpm test          # SDK + playground 全量单测（实时数字以输出为准）
 pnpm typecheck
 pnpm build
-pnpm test:release  # package/README/LICENSE/repository 一致性
+pnpm test:release  # package/README/LICENSE/repository/API 覆盖一致性
 pnpm test:pack     # npm pack → 干净消费者安装/类型检查/构建
 ```
 
 结构变更再加 `pnpm test:e2e` / `test:e2e:visual` / `test:perf`。
 版本号、`exports`、peer 范围、lockfile 变更 = **L3**，动手前先取批准。
 `@scenio` 是已在用的 scope（`latest` 以 `npm view @scenio/scene-editor dist-tags` 为准，
-2026-11-15 起为 0.7.1）。发布 = 推一个与包版本号相同的 tag，`publish.yml` 走 npm 信任发布
-（OIDC），无 token / 无人工 OTP；**推 tag 即执行发布，属 L3，须用户明确要求**，
-agent 不得自行 `npm publish`。OIDC 交换若报 `404 package not found`，是 npm 侧 Trusted Publisher
-字段没匹配上（不是包不存在），逐字段清单见 TODOS.md §六。
+不要在文档里写死版本；发版前先查线上实际 tag）。发布 = 推一个与包版本号相同的 tag，
+`publish.yml` 走 npm 信任发布（OIDC），无 token / 无人工 OTP；**推 tag 即执行发布，属 L3，
+须用户明确要求**，agent 不得自行 `npm publish`。OIDC 交换若报 `404 package not found`，
+是 npm 侧 Trusted Publisher 字段没匹配上（不是包不存在），逐字段清单见 TODOS.md §五。
 
 ---
 

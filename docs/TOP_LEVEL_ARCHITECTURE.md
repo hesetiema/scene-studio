@@ -1,5 +1,7 @@
 # 顶层解耦架构设计、改进点审计与落地评估
 
+> **实施状态（`0.9.0`）**：本设计中的 **Phase 0–3（A1–A10）已全部落地完成**（详见 [TODOS.md §〇](../TODOS.md)）。下文保留原始审计基线与分阶段设计方案供架构追溯；最新代码基线请以 `pnpm test:boundaries` 与 [docs/ARCHITECTURE.md](ARCHITECTURE.md) 为准。
+>
 > **文档定位**：本文档沉淀 `scene-studio` 面向 `1.0.0` 及多业务（通用 3D 编辑 / 嵌入式查看 / 大规模 BIM & 数字孪生）演进的**五层最小熵增顶层架构蓝图**，基于当前仓库（`0.9.0`）代码实证列出 **10 项具体改进点（A1–A10）**，并给出**关键模块的具体接口设计与分阶段落地评估**。
 >
 > **与其他文档的分工**：
@@ -163,16 +165,16 @@
 
 | 编号 | 改进点 | 所属层 | 代码库实证（现状熵源） | 熵增后果 | 目标形态 | API 兼容性 |
 |---|---|---|---|---|---|---|
-| **A1** | 公开导出面对称性收口 | L1/L4 | [index.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/index.ts#L88) 导出 `TransformCommand`，但未导出 `BatchTransformCommand`（[TODOS.md](../TODOS.md) §二已标记） | 宿主无法直接构造/类型判定批量变换命令，1.0 冻结前接口不对称 | 补齐 `.` 入口对称导出并补 `API.md` 与 `pack-smoke` 验证 | 纯增量，100% 兼容 |
-| **A2** | `RuntimeContract` 按能力域组合分拆 | L3 | [runtime-contract.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/runtime/runtime-contract.ts) 为 588 行单一大接口（60+ 成员），[three-runtime.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/three/three-runtime.ts) 1 752 行 | 新能力横向平铺，自研运行时难以判断实现哪组可选能力 | 拆为 6 个正交子接口再由 `RuntimeContract extends ...` 聚合 | 类型等价，100% 兼容 |
-| **A3** | 统一帧调度与脏位合并（消灭多 rAF & 手动 `#render()`） | L3 | 实测 [camera-rig.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/three/viewer/camera-rig.ts) 仍自带 **3 处独立 rAF**（`settleTick` L230/238、`easeTick` L370/392、`tick` L415/422）；[three-runtime.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/three/three-runtime.ts) 散落 **39 处手动 `this.#render()`** | 多 rAF 同帧踩踏、同 tick 多属性设置触发多次同步绘制、新增 setter 极易漏重绘 | 合并为单一 `FrameScheduler` + `DirtyMask` 合并调度，按 6 阶段管线出帧 | 内部重构，行为更优（需校验同步渲染单测） |
+| **A1** | 公开导出面对称性收口 | L1/L4 | [index.ts](../packages/scene-editor/src/index.ts#L88) 导出 `TransformCommand`，但未导出 `BatchTransformCommand`（[TODOS.md](../TODOS.md) §二已标记） | 宿主无法直接构造/类型判定批量变换命令，1.0 冻结前接口不对称 | 补齐 `.` 入口对称导出并补 `API.md` 与 `pack-smoke` 验证 | 纯增量，100% 兼容 |
+| **A2** | `RuntimeContract` 按能力域组合分拆 | L3 | [runtime-contract.ts](../packages/scene-editor/src/runtime/runtime-contract.ts) 为 588 行单一大接口（60+ 成员），[three-runtime.ts](../packages/scene-editor/src/three/three-runtime.ts) 1 752 行 | 新能力横向平铺，自研运行时难以判断实现哪组可选能力 | 拆为 6 个正交子接口再由 `RuntimeContract extends ...` 聚合 | 类型等价，100% 兼容 |
+| **A3** | 统一帧调度与脏位合并（消灭多 rAF & 手动 `#render()`） | L3 | 实测 [camera-rig.ts](../packages/scene-editor/src/three/viewer/camera-rig.ts) 仍自带 **3 处独立 rAF**（`settleTick` L230/238、`easeTick` L370/392、`tick` L415/422）；[three-runtime.ts](../packages/scene-editor/src/three/three-runtime.ts) 散落 **39 处手动 `this.#render()`** | 多 rAF 同帧踩踏、同 tick 多属性设置触发多次同步绘制、新增 setter 极易漏重绘 | 合并为单一 `FrameScheduler` + `DirtyMask` 合并调度，按 6 阶段管线出帧 | 内部重构，行为更优（需校验同步渲染单测） |
 | **A4** | 补齐 `webglcontextlost` / `restored` 恢复闭环 | L3 | 实测 `packages/scene-editor/src/three/` 全局 **0 处** `webglcontextlost` 监听 | 移动端切后台/多 WebGL 上下文超限/GPU 驱动重置后画布永久黑屏且无告警 | 监听 lost 停帧并上报事件，restored 自动重建 PMREM/Shadow 并补帧 | 纯增量，100% 兼容 |
-| **A5** | `AssetResolver` 补齐租约释放与 `AbortSignal` | L2 | [resolver-asset-loader.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/assets/resolver-asset-loader.ts#L15-L17) `resolve()` 仅返回 `Promise<string \| URL>`，无释放钩子与取消信号 | 接入 OPFS 零拷贝 `Blob URL` 时无法在 `AssetCache.release()` 归零时回收 URL 与 Web Lock 租约 | 扩展返回联合类型 `string \| URL \| ResolvedAssetHandle` 并透传 `signal` | 联合类型扩展，100% 兼容 |
-| **A6** | 宿主侧 OPFS + IDB 大文件离线存储引擎 | L2 | 当前仅有内存级 [file-bundle.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/assets/file-bundle.ts) 与运行时 [asset-cache.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/assets/asset-cache.ts)，大文件每次刷新重下且高堆内存峰值 | 百 MB 级模型/BIM 冷启动慢、离线不可用、易 OOM | 宿主侧实现 CAS OPFS + IDB 索引 + Worker 流式 2PC + Web Locks LRU 引擎 | 纯新增（SDK 外侧，零 SDK 包体增长） |
-| **A7** | `<scene-editor>` 集中会话门禁与快捷键所有权配置 | L4 | [scene-editor-element.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/element/scene-editor-element.ts)（2 309 行）散落 **26+ 处** `#exporting` 检查；宿主靠 `window` capture 抢 `Ctrl+Z` 防元素双触发 | 每加一个写 API 易漏锁保护；键盘冲突靠隐式事件阶段暗规则维系 | 抽离 `SessionGate` 统一断言状态矩阵；暴露键盘委托开关消除 capture 硬抢 | 向后兼容（默认行为不变） |
-| **A8** | Playground 四象限状态分离与统一事务时间线 | L4/L5 | [viewer-state.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/apps/playground/src/studio/viewer/viewer-state.ts) 混装 Q1+Q2+Q4；[history-coordinator.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/apps/playground/src/studio/viewer/history-coordinator.ts) 靠 `performance.now()` + `#redoOrder` 拼三套栈 | 新增状态字段需同步改多处特判，多栈边界脆弱 | 拆离 Q1 副本，仅留 Q2 `SessionStore`；三栈收敛为单一 `UnifiedHistoryTimeline` | 仅限 Playground，零 SDK 影响 |
+| **A5** | `AssetResolver` 补齐租约释放与 `AbortSignal` | L2 | [resolver-asset-loader.ts](../packages/scene-editor/src/assets/resolver-asset-loader.ts#L15-L17) `resolve()` 仅返回 `Promise<string \| URL>`，无释放钩子与取消信号 | 接入 OPFS 零拷贝 `Blob URL` 时无法在 `AssetCache.release()` 归零时回收 URL 与 Web Lock 租约 | 扩展返回联合类型 `string \| URL \| ResolvedAssetHandle` 并透传 `signal` | 联合类型扩展，100% 兼容 |
+| **A6** | 宿主侧 OPFS + IDB 大文件离线存储引擎 | L2 | 当前仅有内存级 [file-bundle.ts](../packages/scene-editor/src/assets/file-bundle.ts) 与运行时 [asset-cache.ts](../packages/scene-editor/src/assets/asset-cache.ts)，大文件每次刷新重下且高堆内存峰值 | 百 MB 级模型/BIM 冷启动慢、离线不可用、易 OOM | 宿主侧实现 CAS OPFS + IDB 索引 + Worker 流式 2PC + Web Locks LRU 引擎 | 纯新增（SDK 外侧，零 SDK 包体增长） |
+| **A7** | `<scene-editor>` 集中会话门禁与快捷键所有权配置 | L4 | [scene-editor-element.ts](../packages/scene-editor/src/element/scene-editor-element.ts)（2 309 行）散落 **26+ 处** `#exporting` 检查；宿主靠 `window` capture 抢 `Ctrl+Z` 防元素双触发 | 每加一个写 API 易漏锁保护；键盘冲突靠隐式事件阶段暗规则维系 | 抽离 `SessionGate` 统一断言状态矩阵；暴露键盘委托开关消除 capture 硬抢 | 向后兼容（默认行为不变） |
+| **A8** | Playground 四象限状态分离与统一事务时间线 | L4/L5 | [viewer-state.ts](../apps/playground/src/studio/viewer/viewer-state.ts) 混装 Q1+Q2+Q4；[history-coordinator.ts](../apps/playground/src/studio/viewer/history-coordinator.ts) 靠 `performance.now()` + `#redoOrder` 拼三套栈 | 新增状态字段需同步改多处特判，多栈边界脆弱 | 拆离 Q1 副本，仅留 Q2 `SessionStore`；三栈收敛为单一 `UnifiedHistoryTimeline` | 仅限 Playground，零 SDK 影响 |
 | **A9** | 抽象通用异步竞态原语 `LatestTaskGuard` | L1 | 环境加载、模型加载、楼层切换（`#switchToken`）各自手写递增 token / 取消判断 | 重复样板且易漏处理异常分支导致旧请求覆写新状态 | 在 `runtime/` 提供轻量 `LatestTaskGuard`（支持 token + `AbortController`） | 内部原语，零破坏 |
-| **A10** | 将静态边界守卫扩展到 `apps/playground` | L1 | [check-boundaries.mjs](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/scripts/check-boundaries.mjs) 目前仅守护 `packages/scene-editor/src`（85 文件 / 0 环） | 宿主业务页面增多后容易出现 `ui/panels` 直引 `three` 或 `vent/graph` 反向耦合 `vent/bim` | 复用脚本新增宿主边界规则集（如禁止 `studio/ui` 静态 import `three`、`vent/graph` 零 `three`/零 `bim`） | 仅 CI/脚本增强 |
+| **A10** | 将静态边界守卫扩展到 `apps/playground` | L1 | [check-boundaries.mjs](../scripts/check-boundaries.mjs) 目前仅守护 `packages/scene-editor/src`（85 文件 / 0 环） | 宿主业务页面增多后容易出现 `ui/panels` 直引 `three` 或 `vent/graph` 反向耦合 `vent/bim` | 复用脚本新增宿主边界规则集（如禁止 `studio/ui` 静态 import `three`、`vent/graph` 零 `three`/零 `bim`） | 仅 CI/脚本增强 |
 
 ---
 
@@ -180,7 +182,7 @@
 
 ### D1：`RuntimeContract` 能力分域组合（对应 A1 / A2）
 
-不拆包、不改方法名、不破任何既有实现，仅在 [runtime-contract.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/runtime/runtime-contract.ts) 内部建立 6 个正交子接口：
+不拆包、不改方法名、不破任何既有实现，仅在 [runtime-contract.ts](../packages/scene-editor/src/runtime/runtime-contract.ts) 内部建立 6 个正交子接口：
 
 ```ts
 export interface SceneRuntimePort {
@@ -237,14 +239,14 @@ export interface RuntimeContract
 }
 ```
 
-* **配套 A1**：在 [index.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/index.ts) 补齐 `BatchTransformCommand` 导出（及类型 `BatchTransformItem`），同步更新 `API.md`。
+* **配套 A1**：在 [index.ts](../packages/scene-editor/src/index.ts) 补齐 `BatchTransformCommand` 导出（及类型 `BatchTransformItem`），同步更新 `API.md`。
 
 ---
 
 ### D2：统一脏位帧调度器与 WebGL 上下文恢复（对应 A3 / A4）
 
 #### 1. `FrameScheduler` 取代多 rAF + 39 处 `#render()`
-将 [camera-rig.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/three/viewer/camera-rig.ts) 的 3 个内部 rAF 改为实现 `step(info: FrameInfo): boolean`（返回“是否仍需下一帧”），由 [frame-loop.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/three/viewer/frame-loop.ts) 演进出的 `FrameScheduler` 统一驱动：
+将 [camera-rig.ts](../packages/scene-editor/src/three/viewer/camera-rig.ts) 的 3 个内部 rAF 改为实现 `step(info: FrameInfo): boolean`（返回“是否仍需下一帧”），由 [frame-loop.ts](../packages/scene-editor/src/three/viewer/frame-loop.ts) 演进出的 `FrameScheduler` 统一驱动：
 
 ```ts
 export const enum RenderDirty {
@@ -282,7 +284,7 @@ export interface FrameScheduler {
 ### D3：`AssetResolver` 租约扩展与宿主 OPFS 大文件引擎（对应 A5 / A6）
 
 #### 1. SDK 侧极薄接缝扩展（A5）
-在 [resolver-asset-loader.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/assets/resolver-asset-loader.ts) 与 [asset-cache.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/assets/asset-cache.ts) 做极小向后兼容扩展：
+在 [resolver-asset-loader.ts](../packages/scene-editor/src/assets/resolver-asset-loader.ts) 与 [asset-cache.ts](../packages/scene-editor/src/assets/asset-cache.ts) 做极小向后兼容扩展：
 
 ```ts
 export interface ResolvedAssetHandle {
@@ -356,7 +358,7 @@ export interface SessionGate {
 }
 ```
 
-* 替换 [scene-editor-element.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/packages/scene-editor/src/element/scene-editor-element.ts) 中散落的 26+ 处 `#exporting` 与 `#mode` 判别。
+* 替换 [scene-editor-element.ts](../packages/scene-editor/src/element/scene-editor-element.ts) 中散落的 26+ 处 `#exporting` 与 `#mode` 判别。
 * 新增可选属性/开关 `keyboard-shortcuts="auto | none"`（默认 `"auto"` 保持 100% 兼容）：当宿主（如 Studio）接管全局快捷键与统一撤销时，显式设为 `"none"`，彻底废除 `window` capture 阶段抢 `Ctrl+Z` 的脆弱做法。
 
 ---
@@ -364,8 +366,8 @@ export interface SessionGate {
 ### D5：宿主四象限状态分离与 `UnifiedHistoryTimeline`（对应 A8）
 
 在 `apps/playground/src/studio/` 中做示范级去熵重构：
-1. **剥离 Q1 副本**：从 [viewer-state.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/apps/playground/src/studio/viewer/viewer-state.ts) 移除文档字段（`background`、`grid`、`iblIntensity`、`lighting`），相关面板直接读 `el.getViewState()` 并派发 `el.setViewState()`，删除 `syncFromDocument()` 同步胶水；仅保留纯 Q2 预览状态（`display`、`explode`、`skeleton`、`exposure`、`toneMapping`、`shadowIntensity`、`shadowSoftness`、`followCamera`）。
-2. **统一事务时间线**：用 `UnifiedHistoryTimeline` 替换 [history-coordinator.ts](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/apps/playground/src/studio/viewer/history-coordinator.ts) 中的三栈时间戳拼装：
+1. **剥离 Q1 副本**：从 [viewer-state.ts](../apps/playground/src/studio/viewer/viewer-state.ts) 移除文档字段（`background`、`grid`、`iblIntensity`、`lighting`），相关面板直接读 `el.getViewState()` 并派发 `el.setViewState()`，删除 `syncFromDocument()` 同步胶水；仅保留纯 Q2 预览状态（`display`、`explode`、`skeleton`、`exposure`、`toneMapping`、`shadowIntensity`、`shadowSoftness`、`followCamera`）。
+2. **统一事务时间线**：用 `UnifiedHistoryTimeline` 替换 [history-coordinator.ts](../apps/playground/src/studio/viewer/history-coordinator.ts) 中的三栈时间戳拼装：
    * SDK 文档命令提交时，向时间线推入一条 `{ scope: "document", undo: () => el.undo(), redo: () => el.redo() }` 代理事务；
    * 预览变更与相机 `view-change` 推入对应 `scope: "presentation" | "camera"` 事务（支持 `mergeKey` 400ms 合并窗口）；
    * 单一游标 `cursor` 驱动 `undo / redo`，`viewer` 模式下自动跳过 `scope === "document"` 事务。
@@ -375,7 +377,7 @@ export interface SessionGate {
 ### D6：`LatestTaskGuard` 与宿主边界守卫（对应 A9 / A10）
 
 * **`LatestTaskGuard`**（放入 `packages/scene-editor/src/runtime/`）：封装递增代际号 + 可选 `AbortController`；调用 `begin()` 自动中止前序任务并返回 `{ token, signal, isCurrent() }`，统一治理 `EnvironmentRig`、资产加载、以及宿主楼层切换竞态。
-* **宿主边界规则**（扩展 [check-boundaries.mjs](file:///c:/Data/200%20-%20Work/220%20-%20Now/scene-studio/scripts/check-boundaries.mjs) 支持 `--profile playground`）：
+* **宿主边界规则**（扩展 [check-boundaries.mjs](../scripts/check-boundaries.mjs) 支持 `--profile playground`）：
   * `P1`：`apps/playground/src/studio/ui/**` 严禁静态 import `three`；
   * `P2`：`apps/playground/src/vent/graph/**` 严禁 import `three` 或 `../bim/**`；
   * `P3`：`apps/playground/src/**` 严禁相对路径穿透 `../../packages/**`（强制走包名 `@scenio/scene-editor*`）；
