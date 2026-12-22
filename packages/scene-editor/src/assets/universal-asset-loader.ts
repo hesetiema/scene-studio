@@ -7,94 +7,11 @@ import {
   type Supported3DFormat,
 } from "./format";
 import { collectMaterialVariants } from "./material-variants";
+import { inspectModel, normalizeAssetRoot, type ModelMetadata } from "./asset-normalize";
 import type { LoadedAsset } from "./asset-cache";
 
 export { UNIVERSAL_SUPPORTED_FORMATS, detectFormatFromUrl, type Supported3DFormat };
-
-export interface ModelMetadata {
-  vertexCount: number;
-  triangleCount: number;
-  meshCount: number;
-  boundingBox: {
-    min: [number, number, number];
-    max: [number, number, number];
-    size: [number, number, number];
-  };
-}
-
-export function inspectModel(object: THREE.Object3D): ModelMetadata {
-  let vertexCount = 0;
-  let triangleCount = 0;
-  let meshCount = 0;
-
-  object.updateMatrixWorld?.(true);
-
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
-
-  object.traverse((child) => {
-    if ((child as THREE.Mesh).isMesh) {
-      meshCount++;
-      const mesh = child as THREE.Mesh;
-      const geom = mesh.geometry;
-      if (geom) {
-        if (geom.index) {
-          triangleCount += geom.index.count / 3;
-        } else if (geom.attributes.position) {
-          triangleCount += geom.attributes.position.count / 3;
-        }
-        if (geom.attributes.position) {
-          vertexCount += geom.attributes.position.count;
-        }
-        if (!geom.boundingBox) geom.computeBoundingBox();
-        const bb = geom.boundingBox;
-        const m = mesh.matrixWorld?.elements;
-        if (bb && m && m.length === 16) {
-          const xs = [bb.min.x, bb.max.x];
-          const ys = [bb.min.y, bb.max.y];
-          const zs = [bb.min.z, bb.max.z];
-          for (const x of xs) {
-            for (const y of ys) {
-              for (const z of zs) {
-                const wx = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
-                const wy = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;
-                const wz = m[2]! * x + m[6]! * y + m[10]! * z + m[14]!;
-                if (wx < minX) minX = wx;
-                if (wy < minY) minY = wy;
-                if (wz < minZ) minZ = wz;
-                if (wx > maxX) maxX = wx;
-                if (wy > maxY) maxY = wy;
-                if (wz > maxZ) maxZ = wz;
-              }
-            }
-          }
-        }
-      }
-    }
-  });
-
-  const hasBounds = Number.isFinite(minX);
-  const bMin: [number, number, number] = hasBounds ? [minX, minY, minZ] : [Infinity, Infinity, Infinity];
-  const bMax: [number, number, number] = hasBounds ? [maxX, maxY, maxZ] : [-Infinity, -Infinity, -Infinity];
-  const size: [number, number, number] = hasBounds
-    ? [maxX - minX, maxY - minY, maxZ - minZ]
-    : [0, 0, 0];
-
-  return {
-    vertexCount,
-    triangleCount: Math.round(triangleCount),
-    meshCount,
-    boundingBox: {
-      min: bMin,
-      max: bMax,
-      size,
-    },
-  };
-}
+export { inspectModel, type ModelMetadata };
 
 export interface UniversalAssetLoaderOptions {
   resolveUrl?: (assetId: string) => string | URL | Promise<string | URL>;
@@ -108,6 +25,13 @@ export interface UniversalAssetLoaderOptions {
 /**
  * Universal 3D Asset Loader supporting GLB, GLTF (with Draco & Meshopt compression),
  * OBJ and STL formats, from remote URLs, blob objects, or local uploads.
+ *
+ * @deprecated Use `createResolverAssetLoader` instead — one actively supported
+ * pipeline driven by a host `AssetResolver` (`.glb`/`.gltf`/`.obj`/`.stl`,
+ * Draco/KTX2/Meshopt, `AbortSignal`, progress, `ResolvedAssetHandle` leases).
+ * Options are not a drop-in superset: this loader defaults `normalize: true`
+ * (resolver: `false`) and always computes `metadata` (resolver:
+ * `inspectMetadata: true`); the resolver path has no `defaultMaterial` option.
  */
 export function createUniversalAssetLoader(options: UniversalAssetLoaderOptions = {}) {
   const {
@@ -220,34 +144,7 @@ export function createUniversalAssetLoader(options: UniversalAssetLoaderOptions 
 
     // Auto-normalize bounding box and ground alignment if requested
     if (normalize) {
-      const rawBox = new THREE.Box3().setFromObject(rootObject);
-      if (!rawBox.isEmpty()) {
-        const rawSize = rawBox.getSize(new THREE.Vector3());
-        const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z);
-
-        // If model dimensions are outside standard range (e.g. raw CAD or millimeter scale > 10 units)
-        if (maxDim > 10 || (maxDim > 0 && maxDim < 0.2)) {
-          const scale = targetSize / maxDim;
-          rootObject.scale.multiplyScalar(scale);
-        }
-        rootObject.updateMatrixWorld(true);
-
-        // Re-center on X/Z and rest on ground Y = 0
-        const alignedBox = new THREE.Box3().setFromObject(rootObject);
-        rootObject.position.x -= (alignedBox.min.x + alignedBox.max.x) / 2;
-        rootObject.position.y -= alignedBox.min.y;
-        rootObject.position.z -= (alignedBox.min.z + alignedBox.max.z) / 2;
-        rootObject.updateMatrixWorld(true);
-      }
-
-      // The mount step overwrites the root transform with the document values
-      // (`applyDtoTransform`), so the normalization has to live one level down
-      // behind an identity wrapper — otherwise a 154-unit model snaps back to
-      // its raw scale and the camera frames it from 200 units away.
-      const normalized = new THREE.Group();
-      normalized.name = rootObject.name;
-      normalized.add(rootObject);
-      rootObject = normalized;
+      rootObject = await normalizeAssetRoot(rootObject, targetSize);
     }
 
     // Inspect and attach metadata

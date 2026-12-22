@@ -2,12 +2,11 @@
   AssetCache,
   createDocumentFromAsset,
   createFileBundleUrl,
-  createUniversalAssetLoader,
+  createResolverAssetLoader,
   inspectModel,
-  isResolvedAssetHandle,
-  resolvedAssetUrl,
   type AssetResolver,
   type FileBundle,
+  type MinimalGltfLoader,
   type SceneDocument,
   type Supported3DFormat,
 } from "@scenio/scene-editor";
@@ -23,6 +22,59 @@ type AssetFactoryResult =
   | { object: THREE.Object3D; animations?: THREE.AnimationClip[] };
 
 type AssetFactory = () => AssetFactoryResult;
+
+const DRACO_DECODER_PATH = "https://www.gstatic.com/draco/versioned/decoders/1.5.7/";
+
+/**
+ * Lazy GLTFLoader for the studio: code-split on first use, with Draco + Meshopt
+ * wired the way the deprecated universal loader used to configure it.
+ */
+function createPlaygroundGltfLoader(): MinimalGltfLoader {
+  type Loader = import("three/examples/jsm/loaders/GLTFLoader.js").GLTFLoader;
+  let pending: Promise<Loader> | null = null;
+  const load = (): Promise<Loader> =>
+    (pending ??= Promise.all([
+      import("three/examples/jsm/loaders/GLTFLoader.js"),
+      import("three/examples/jsm/loaders/DRACOLoader.js").catch(() => null),
+      import("three/examples/jsm/libs/meshopt_decoder.module.js").catch(() => null),
+    ])
+      .then(async ([gltfMod, dracoMod, meshoptMod]) => {
+        const loader = new gltfMod.GLTFLoader();
+        if (meshoptMod && "MeshoptDecoder" in meshoptMod) {
+          try {
+            const decoder = (meshoptMod as { MeshoptDecoder: { ready?: Promise<void> } })
+              .MeshoptDecoder;
+            if (decoder?.ready) await decoder.ready;
+            loader.setMeshoptDecoder(decoder as Parameters<typeof loader.setMeshoptDecoder>[0]);
+          } catch {
+            // Meshopt stays optional, same as the old loader
+          }
+        }
+        if (dracoMod) {
+          try {
+            const draco = new dracoMod.DRACOLoader();
+            draco.setDecoderPath(DRACO_DECODER_PATH);
+            loader.setDRACOLoader(draco);
+          } catch {
+            // Draco stays optional
+          }
+        }
+        return loader;
+      })
+      .catch((err) => {
+        pending = null;
+        throw err;
+      }));
+  return {
+    loadAsync: async (url) => (await load()).loadAsync(url),
+    load: (url, onLoad, onProgress, onError) => {
+      void load().then(
+        (loader) => loader.load(url, onLoad, onProgress, onError),
+        (err) => onError?.(err),
+      );
+    },
+  };
+}
 
 /** Studio framing for a freshly opened model: 3/4 view, grid on, dark backdrop. */
 const STUDIO_VIEW = {
@@ -78,12 +130,10 @@ export class ModelLoader {
     ],
   ]);
 
-  private readonly universalFallbackLoader;
+  private readonly resolvedAssetLoader;
   private readonly demoAssetLoader;
   private readonly assetCache: AssetCache;
   private readonly opfsResolver: AssetResolver | null;
-  /** Active lease releases keyed by assetId until `AssetCache` disposes the entry. */
-  private readonly activeLeases = new Map<string, () => void>();
   /** Blob URLs of the last upload; revoked when the next one replaces them. */
   private bundle: FileBundle | null = null;
   private uploadSeq = 0;
@@ -99,26 +149,20 @@ export class ModelLoader {
         })
       : null;
 
-    this.universalFallbackLoader = createUniversalAssetLoader({
-      resolveUrl: async (assetId) => {
-        if (this.opfsResolver) {
-          const resolved = await this.opfsResolver.resolve(assetId);
-          if (isResolvedAssetHandle(resolved)) {
-            const release = resolved.release;
-            if (release) {
-              this.activeLeases.get(assetId)?.();
-              this.activeLeases.set(assetId, release);
-            }
-          }
-          return resolvedAssetUrl(resolved);
-        }
-        const entry = this.registry.get(assetId);
-        if (typeof entry === "string") return entry;
-        return assetId;
+    this.resolvedAssetLoader = createResolverAssetLoader({
+      resolver: {
+        resolve: async (assetId) => {
+          // OPFS/CAS returns a lease-backed handle; returning it verbatim lets
+          // the resolver loader release the Blob URL / read lease on dispose or failure.
+          if (this.opfsResolver) return this.opfsResolver.resolve(assetId);
+          const entry = this.registry.get(assetId);
+          return typeof entry === "string" ? entry : assetId;
+        },
       },
-      dracoDecoderPath: "https://www.gstatic.com/draco/versioned/decoders/1.5.7/",
+      gltfLoader: createPlaygroundGltfLoader(),
       normalize: true,
       targetSize: 2.5,
+      inspectMetadata: true,
     });
 
     this.demoAssetLoader = async (assetId: string) => {
@@ -138,31 +182,9 @@ export class ModelLoader {
         };
       }
 
-      // GLB / glTF / OBJ / STL: the universal loader resolves (via OPFS CAS
-      // when available), normalizes and forwards animation clips.
-      try {
-        const loaded = await this.universalFallbackLoader(assetId);
-        const releaseLease = this.activeLeases.get(assetId);
-        if (releaseLease) {
-          this.activeLeases.delete(assetId);
-          const origDispose = loaded.dispose;
-          loaded.dispose = () => {
-            try {
-              origDispose?.();
-            } finally {
-              releaseLease();
-            }
-          };
-        }
-        return loaded;
-      } catch (err) {
-        const releaseLease = this.activeLeases.get(assetId);
-        if (releaseLease) {
-          this.activeLeases.delete(assetId);
-          releaseLease();
-        }
-        throw err;
-      }
+      // GLB / glTF / OBJ / STL: the unified resolver loader resolves (via OPFS
+      // CAS when available), normalizes, inspects metadata and forwards clips.
+      return this.resolvedAssetLoader(assetId);
     };
 
     this.assetCache = new AssetCache(this.demoAssetLoader);

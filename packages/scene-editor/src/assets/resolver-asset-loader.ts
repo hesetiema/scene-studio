@@ -10,6 +10,7 @@ import {
   type MinimalGltfLoader,
 } from "./gltf-asset-loader";
 import { collectMaterialVariants } from "./material-variants";
+import { inspectModel, normalizeAssetRoot } from "./asset-normalize";
 
 /**
  * Rich resolution handle returned by a host `AssetResolver` when the resolved
@@ -93,6 +94,16 @@ export interface ResolverAssetLoaderOptions {
    * covers the whole asset (model-viewer's attribute has the same scope).
    */
   withCredentials?: () => boolean;
+  /**
+   * Automatically center models on X/Z, rest on ground Y = 0, and rescale models
+   * outside `[0.2, 10]` world units to `targetSize` inside an identity wrapper.
+   * @default false
+   */
+  normalize?: boolean;
+  /** Target max dimension when `normalize: true`. @default 2.5 */
+  targetSize?: number;
+  /** Attach `ModelMetadata` (vertex/triangle/mesh counts + AABB) to `LoadedAsset.metadata`. @default false */
+  inspectMetadata?: boolean;
 }
 
 /**
@@ -234,11 +245,19 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
       );
     }
 
-    const root = sceneData.scene as {
+    let root = sceneData.scene as {
+      name?: string;
       clone?: (recursive?: boolean) => unknown;
       isObject3D?: boolean;
       dispose?: () => void;
     };
+
+    if (options.normalize && root?.isObject3D) {
+      root = await normalizeAssetRoot(
+        root as unknown as import("three").Object3D,
+        options.targetSize ?? 2.5,
+      );
+    }
 
     if (context?.signal?.aborted) {
       try {
@@ -281,6 +300,9 @@ export function createResolverAssetLoader(options: ResolverAssetLoaderOptions) {
 
     const asset: LoadedAsset = {
       scene: root,
+      ...(options.inspectMetadata && root?.isObject3D
+        ? { metadata: inspectModel(root as unknown as import("three").Object3D) }
+        : {}),
       dispose: () => {
         try {
           disposeAssetScene(root, asset.variants);
