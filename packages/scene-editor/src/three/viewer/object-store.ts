@@ -543,14 +543,16 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
       onProgress?.({ totalProgress: 0, reason: "model-load" });
 
       /**
-       * Report the aggregate progress (sum of all slots / total).
+       * Report the aggregate progress (sum of all slots / total) in O(1).
        * Throttled to 1 % increments to avoid flooding the host.
        */
+      let progressSum = 0;
       const reportSlot = (index: number, fraction: number): void => {
-        slotProgress[index] = Math.min(1, fraction);
-        // Sum is monotonic once each slot only moves forward.
-        const sum = slotProgress.reduce((acc, v) => acc + v, 0);
-        const totalProgress = Math.min(1, sum / total);
+        const clamped = Math.min(1, fraction);
+        const prev = slotProgress[index] ?? 0;
+        slotProgress[index] = clamped;
+        progressSum += clamped - prev;
+        const totalProgress = Math.min(1, progressSum / total);
         if (totalProgress < 1 && totalProgress - lastReported < 0.01) return;
         lastReported = totalProgress;
         onProgress?.({ totalProgress, reason: "model-load" });
@@ -590,7 +592,6 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
       if (objects.has(dto.id)) return;
       await createOne(dto);
       attachOne(dto);
-      options.scene.updateMatrixWorld(true);
     },
     remove(id: string): void {
       const detach = disposers.get(id);

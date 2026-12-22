@@ -433,9 +433,14 @@ export class ThreeRuntime implements RuntimeContract {
   // Engine seams
   // -------------------------------------------------------------------------
 
+  #canvasWidth = 0;
+  #canvasHeight = 0;
+
   resize(width?: number, height?: number): void {
     const w = width || this.#canvas.clientWidth || this.#canvas.width || 1;
     const h = height || this.#canvas.clientHeight || this.#canvas.height || 1;
+    this.#canvasWidth = w;
+    this.#canvasHeight = h;
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -639,6 +644,8 @@ export class ThreeRuntime implements RuntimeContract {
     this.#cameraRig.dispose();
     this.#contactShadow.dispose();
     this.#objects.dispose();
+    this.#batcher?.dispose();
+    this.#batcher = null;
     if (this.#ownsResources) this.#resources.dispose();
     this.#picker.dispose();
     this.#lighting.dispose();
@@ -889,9 +896,13 @@ export class ThreeRuntime implements RuntimeContract {
   #projectToCanvas(
     point: readonly [number, number, number],
   ): { x: number; y: number; z: number; visible: boolean } {
-    const rect = this.#canvas.getBoundingClientRect?.();
-    const width = rect?.width || this.#canvas.clientWidth || 1;
-    const height = rect?.height || this.#canvas.clientHeight || 1;
+    let width = this.#canvasWidth;
+    let height = this.#canvasHeight;
+    if (width <= 0 || height <= 0) {
+      const rect = this.#canvas.getBoundingClientRect?.();
+      width = rect?.width || this.#canvas.clientWidth || 1;
+      height = rect?.height || this.#canvas.clientHeight || 1;
+    }
 
     const projected = this.#scratchProject.set(point[0], point[1], point[2]).project(this.camera);
     return {
@@ -1386,9 +1397,9 @@ export class ThreeRuntime implements RuntimeContract {
 
   pauseAnimations(): void {
     this.#animation.pause();
-    // Host `onFrame` subscribers share `#frameLoop`; only stop the loop when
-    // nothing else needs ticks.
-    if (this.#frameCallbacks.size === 0) this.#stopAnimationLoop();
+    // Host `onFrame` subscribers and active camera easing/damping share `#frameLoop`;
+    // only stop the loop when nothing else needs ticks.
+    if (!this.#shouldKeepLoopRunning()) this.#stopAnimationLoop();
     this.#render();
   }
 

@@ -502,11 +502,20 @@ export class SlotChrome {
     const projectPoint = runtime.projectPoint;
     if (!projectHotspot && !projectPoint) return;
 
-    for (const anchor of this.#hotspots) {
-      const { el, position, normal } = anchor;
-      const projected = projectHotspot
+    // Pass 1: project every anchor before mutating DOM styles so reads and writes
+    // never interleave (prevents O(N) forced synchronous reflows per frame).
+    const projections = this.#hotspots.map((anchor) => {
+      const { position, normal } = anchor;
+      return projectHotspot
         ? projectHotspot.call(runtime, position, normal)
         : { ...projectPoint!.call(runtime, position), facingCamera: true };
+    });
+
+    // Pass 2: apply visibility, transform, and facing-camera opacity in one write pass.
+    for (let i = 0; i < this.#hotspots.length; i++) {
+      const anchor = this.#hotspots[i]!;
+      const projected = projections[i]!;
+      const { el } = anchor;
       // `visible: false` = behind the camera or outside the depth range.
       this.#setHotspotVisible(el, projected.visible);
       if (projected.visible) {
