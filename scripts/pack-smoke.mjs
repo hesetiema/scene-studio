@@ -6,7 +6,7 @@
  * Run: node scripts/pack-smoke.mjs
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -219,7 +219,53 @@ writeFileSync(
     throw new Error("element bundle missing or empty");
   }
 
-  step(`PASS — ${pkg.name}@${pkg.version} consumable (exports/types/element/SSR-import)`);
+  step("consumer: vite build (zero-decoder ThreeRuntime + core must emit no Draco/Basis WASM)");
+  writeFileSync(
+    join(consumer, "three-only-smoke.ts"),
+    [
+      `import { createEmptyDocument } from "@scenio/scene-editor";`,
+      `import { ThreeRuntime } from "@scenio/scene-editor/three";`,
+      `console.log(typeof createEmptyDocument, typeof ThreeRuntime);`,
+      ``,
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(consumer, "vite.three-only.config.js"),
+    `export default ${JSON.stringify(
+      {
+        build: {
+          outDir: "dist-three-only",
+          lib: {
+            entry: "three-only-smoke.ts",
+            formats: ["es"],
+            fileName: "three-only-smoke",
+          },
+          minify: false,
+        },
+        logLevel: "warn",
+      },
+      null,
+      2,
+    )};\n`,
+  );
+  run("npx", ["vite", "build", "--config", "vite.three-only.config.js"], consumer);
+  const threeOnlyDir = join(consumer, "dist-three-only");
+  const leakedDecoders = [];
+  const scanDir = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) scanDir(full);
+      else if (/\.wasm$|draco_decoder|basis_transcoder/i.test(entry.name)) {
+        leakedDecoders.push(entry.name);
+      }
+    }
+  };
+  scanDir(threeOnlyDir);
+  if (leakedDecoders.length > 0) {
+    throw new Error(`zero-decoder build leaked decoder assets: ${leakedDecoders.join(", ")}`);
+  }
+
+  step(`PASS — ${pkg.name}@${pkg.version} consumable (exports/types/element/SSR-import/zero-decoder)`);
   rmSync(tmp, { recursive: true, force: true });
 } catch (err) {
   console.error(`[pack-smoke] FAIL — kept workdir for debugging: ${tmp}`);

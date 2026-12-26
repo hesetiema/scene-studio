@@ -75,7 +75,7 @@ SSR 安全。之后下面的一切都只是声明式 HTML 或普通 DOM 代码�
 
 | 分组 | 属性 |
 |---|---|
-| 形态 | `mode`（`viewer` \| `editor`）——不写时自动推导：`src` 预览为 viewer，`loadDocument()` 为 editor；生效值同步到 `data-mode`。编辑态操作轴坐标系：`transform-space`（`world` \| `local`） |
+| 形态 | `mode`（`viewer` \| `editor`）——不写时自动推导：`src` 预览为 viewer，`loadDocument()` 为 editor；生效值同步到 `data-mode`。编辑态选项：`transform-space`（`world` \| `local`）、`up-axis`（`y` \| `z`，连接期读取）、`history`（`internal` \| `external`） |
 | 加载 | `src`、`src-format`、`loading="lazy"`、`with-credentials`、`reveal`（`auto`/`interaction`/`manual`）、`seamless-poster`、`decoder-path`、`decoder-cdn` |
 | 相机 | `camera-orbit`、`camera-target`、`field-of-view`、`min/max-field-of-view`、`min/max-camera-orbit`、`camera-damping`、`interpolation-decay` |
 | 旋转 | `auto-rotate`、`rotation-per-second`、`auto-rotate-delay` |
@@ -181,6 +181,8 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
 | `selection-change` | `{ ids }` | 选择变化 |
 | `history-change` | `{ canUndo, canRedo, dirty, lastCommand? }` | 命令执行 / 撤销 / 重做 |
 | `document-dirty` | `{ dirty }` | dirty 在 false↔true 之间翻转 |
+| `transform-commit` / `batch-transform-commit` | `{ id, from, to }` / `{ transforms }` | Gizmo 拖拽提交（配合 `history="external"` 外部撤销栈） |
+| `gizmo-drag-start` / `gizmo-drag-end` | `{ ids }` | Gizmo 开始 / 结束拖拽 |
 | `save-request` | `{ reason, document, revision }` | 宿主应当持久化 |
 | `view-change` | `{ view, source }` | 视角稳定（`interaction`/`api`/`load`） |
 | `view-changing` | `{ view }` | 相机运动中的采样，需 `live-view-events` 开启 |
@@ -190,6 +192,7 @@ slot 名：`slot="poster"` / `slot="progress-bar"` / `slot="error"` / `slot="hot
 | `visibility-change` | `{ visible }` | 元素进入 / 离开视口 |
 | `play` / `pause` / `loop` / `finished` | 播放传输数据 | clip 开始、停止、循环、播完 |
 | `capability-degraded` | `{ capability, reason }` | 渲染能力降级（`ibl` / `webgpu` / `contact-shadow`），每能力最多一次 |
+| `context-lost` / `context-restored` | `{ reason }` / `{}` | 渲染器 WebGL 上下文丢失 / 恢复 |
 | `poster-dismissed` | `{}` | `slot="poster"` 海报浮层已关闭 |
 | `error` | `{ code, message, cause? }` | 任何 SDK 失败，可靠的失败通道 |
 

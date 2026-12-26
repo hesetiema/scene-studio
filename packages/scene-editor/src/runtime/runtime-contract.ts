@@ -18,6 +18,16 @@ export interface TransformSnap {
   scale?: number | null;
 }
 
+/** Per-axis visibility/freedom flags for the transform gizmo (all `true` by default). */
+export interface TransformAxes {
+  x?: boolean;
+  y?: boolean;
+  z?: boolean;
+}
+
+/** World vertical axis convention (`"y"` is glTF/three default; `"z"` covers CAD/GIS/ROS/KITTI). */
+export type UpAxis = "y" | "z";
+
 /**
  * Display transfer function. Presentation-only (never persisted in the scene
  * document): `none` keeps the raw linear output, `aces` is the filmic default
@@ -210,6 +220,14 @@ export type RuntimeEventMap = {  "selection-change": { ids: string[] };
   "batch-transform-commit": {
     transforms: readonly { id: string; from: Transform; to: Transform }[];
   };
+  /** Fired when the user starts dragging the transform gizmo. */
+  "gizmo-drag-start": { ids: string[] };
+  /** Fired when the user finishes (or cancels/detaches) a transform gizmo drag. */
+  "gizmo-drag-end": { ids: string[] };
+  /** Fired when the renderer's WebGL context is lost and rendering pauses. */
+  "context-lost": { reason: string };
+  /** Fired after the renderer's WebGL context is restored and internal GPU state rebuilt. */
+  "context-restored": Record<string, never>;
   /** Interaction-driven viewport change (never emitted by applyViewState, D22). */
   "view-change": { view: ViewState };
   /**
@@ -305,6 +323,12 @@ export interface SceneRuntimePort {
   reparent?(id: string, parentId: string | undefined): void;
   /** Replace or clear one object's material override. */
   setMaterial?(id: string, material: MaterialDTO | undefined): void;
+  /**
+   * Update a `custom` object's `params` in place via its factory handle's
+   * optional `update(params, dto)` hook, avoiding teardown + remount on
+   * high-frequency appearance changes. Returns `true` when an updater ran.
+   */
+  updateObjectParams?(id: string, params: Record<string, unknown> | undefined): boolean;
 }
 
 /**
@@ -417,6 +441,12 @@ export interface InteractionRuntimePort {
   readonly transformSnap?: TransformSnap;
   /** Set gizmo snap increments (`null` disables snapping for that axis). */
   setTransformSnap?(snap: TransformSnap): void;
+  /** Current gizmo axis visibility flags (`{ x: true, y: true, z: true }` by default). */
+  readonly transformAxes?: Readonly<Required<TransformAxes>>;
+  /** Constrain which axes the transform gizmo exposes (e.g. `{ x: false, y: false, z: true }`). */
+  setTransformAxes?(axes: TransformAxes): void;
+  /** `true` while the user is actively dragging the transform gizmo. */
+  readonly isGizmoDragging?: boolean;
   /**
    * `touch-action` on the canvas. The orbit addon hard-codes `none` when it
    * connects, so this must be re-assertable after mount, not just DOM styling.
@@ -617,6 +647,13 @@ export interface RuntimeContract
     AnimationRuntimePort,
     ExportRuntimePort {
   flushDisposers(): void;
+
+  /**
+   * Request a coalesced next-frame draw via the runtime's `FrameLoop`.
+   * Unlike a synchronous `render()`, calling `invalidate()` multiple times in
+   * the same tick coalesces into a single draw.
+   */
+  invalidate?(): void;
 
   readonly events: RuntimeEventBus;
 

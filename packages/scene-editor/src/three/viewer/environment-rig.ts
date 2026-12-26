@@ -4,7 +4,7 @@ import type {
   EnvironmentSkyboxDTO,
   ViewState,
 } from "../../core/document/schema";
-import type { EnvironmentPreset } from "../../runtime/runtime-contract";
+import type { EnvironmentPreset, UpAxis } from "../../runtime/runtime-contract";
 import { LatestTaskGuard } from "../../runtime/latest-task-guard";
 
 /**
@@ -64,6 +64,8 @@ export interface EnvironmentRigOptions {
    * looks flat, and nothing says why.
    */
   onIblUnavailable?: (reason: string) => void;
+  /** World vertical axis (`"y"` default, `"z"` rotates the floor grid into the XY plane). */
+  upAxis?: UpAxis;
 }
 
 export interface EnvironmentRig {
@@ -189,6 +191,11 @@ export function createEnvironmentRig(
   options: EnvironmentRigOptions = {},
 ): EnvironmentRig {
   const grid = new THREE.GridHelper(10, 10);
+  if (options.upAxis === "z") {
+    // GridHelper defaults to the XZ plane (normal +Y); rotating +90° around X
+    // lays it flat on the XY ground plane for Z-up scenes.
+    grid.rotation.x = Math.PI / 2;
+  }
   grid.visible = initial.gridVisible;
   scene.add(grid);
 

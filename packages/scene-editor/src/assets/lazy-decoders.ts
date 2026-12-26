@@ -80,11 +80,13 @@ export interface DecoderModules {
   meshopt: () => Promise<{ MeshoptDecoder: unknown }>;
 }
 
-const DEFAULT_MODULES: DecoderModules = {
-  draco: () => import("three/examples/jsm/loaders/DRACOLoader.js"),
-  ktx2: () => import("three/examples/jsm/loaders/KTX2Loader.js"),
-  meshopt: () => import("three/examples/jsm/libs/meshopt_decoder.module.js"),
-};
+function createDefaultModules(): DecoderModules {
+  return {
+    draco: () => import("three/examples/jsm/loaders/DRACOLoader.js"),
+    ktx2: () => import("three/examples/jsm/loaders/KTX2Loader.js"),
+    meshopt: () => import("three/examples/jsm/libs/meshopt_decoder.module.js"),
+  };
+}
 
 export interface LazyDecoderOptions {
   /** Base URL holding `draco/gltf/` and `basis/` (see {@link DECODER_PAYLOAD_LAYOUT}). */
@@ -132,7 +134,7 @@ function disposeDecoders(decoders: GltfDecoders): void {
  */
 export function createLazyDecoders(options: LazyDecoderOptions): LazyDecoderBundle {
   const base = withTrailingSlash(options.path);
-  const modules = options.modules ?? DEFAULT_MODULES;
+  const modules = options.modules ?? createDefaultModules();
   let current: GltfDecoders = {};
   let pending: Promise<GltfDecoders> | null = null;
   let disposed = false;

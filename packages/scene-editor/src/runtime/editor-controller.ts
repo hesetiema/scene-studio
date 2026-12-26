@@ -291,6 +291,16 @@ export class EditorController {
     );
   }
 
+  /**
+   * Synchronize one object's transform into both the runtime and the stored
+   * document snapshot without pushing onto the undo stack or marking dirty.
+   * Designed for controlled hosts that own their own external history/store.
+   */
+  syncObjectTransform(id: string, transform: Transform): void {
+    this.runtime.applyTransform(id, transform);
+    this.#patchTransform(id, transform);
+  }
+
   /** Multi-object transform edit: one atomic undoable command across all targets. */
   applyBatchTransform(
     transforms: readonly { id: string; from: Transform; to: Transform }[],

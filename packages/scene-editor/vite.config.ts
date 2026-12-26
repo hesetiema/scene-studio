@@ -13,6 +13,16 @@ export default defineConfig({
     },
     rollupOptions: {
       external: ["three", /^three\//, "three-mesh-bvh", /^three-mesh-bvh\//, "zod"],
+      output: {
+        // Isolate optional decoder loaders into dedicated chunks so consumers
+        // that never call `createLazyDecoders` or `createUniversalAssetLoader`
+        // tree-shake them cleanly without pulling three's DRACO/KTX2 WASM URLs.
+        manualChunks(id) {
+          if (id.includes("/src/assets/lazy-decoders.")) return "lazy-decoders";
+          if (id.includes("/src/assets/universal-asset-loader.")) return "universal-asset-loader";
+          return undefined;
+        },
+      },
     },
   },
   test: {

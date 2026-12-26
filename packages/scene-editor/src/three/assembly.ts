@@ -7,6 +7,7 @@ import type {
   RuntimeEventBus,
   RuntimeEventMap,
   ToneMappingMode,
+  UpAxis,
 } from "../runtime/runtime-contract";
 import { AssetErrorCode } from "../assets/asset-error";
 import type { AssetCache } from "../assets/asset-cache";
@@ -72,6 +73,7 @@ export interface AssemblyHooks {
   selectedId: () => string | undefined;
   onGizmoDragStart?: () => void;
   onGizmoDragChange?: () => void;
+  onGizmoDragEnd?: () => void;
   onGizmoCommit?: (payload: {
     from: { position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] };
     to: { position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] };
@@ -114,6 +116,8 @@ export interface AssemblyOptions {
   toneMapping?: ToneMappingMode;
   exposure?: number;
   environmentPreset?: EnvironmentPreset;
+  /** World vertical axis (`"y"` default, `"z"` for CAD/GIS/ROS/KITTI). */
+  upAxis?: UpAxis;
 }
 
 export interface AssemblyContext {
@@ -172,9 +176,13 @@ export interface RigSet {
 export function createRigSet(context: AssemblyContext): RigSet {
   const { scene, options, events, hooks } = context;
   const canvas = options.canvas;
+  const upAxis: UpAxis = options.upAxis ?? "y";
   const initial = createDefaultViewState();
 
   const camera = new THREE.PerspectiveCamera(initial.camera.fov, 4 / 3, 0.1, 1000);
+  if (upAxis === "z") {
+    camera.up.set(0, 0, 1);
+  }
   const [cx, cy, cz] = initial.camera.position;
   camera.position.set(cx, cy, cz);
   camera.lookAt(0, 0, 0);
@@ -224,6 +232,7 @@ export function createRigSet(context: AssemblyContext): RigSet {
   const environment = createEnvironmentRig(scene, initial.environment, {
     renderer,
     preset: options.environmentPreset ?? "room",
+    upAxis,
     onEnvironmentReady: () => hooks.render(),
     ...(options.resolveAsset ? { resolveAsset: options.resolveAsset } : {}),
     onHdrError: (error, source) => emitEnvironmentError(error, source),
@@ -237,6 +246,7 @@ export function createRigSet(context: AssemblyContext): RigSet {
   const cameraRig = createCameraRig({
     camera,
     domElement: dom,
+    upAxis,
     ...(options.orbitControlsFactory ? { orbitControlsFactory: options.orbitControlsFactory } : {}),
     onRender: () => {
       hooks.render();
@@ -353,6 +363,7 @@ export function createRigSet(context: AssemblyContext): RigSet {
     getSelectedObject: () => hooks.selectedObject(),
     ...(hooks.onGizmoDragStart ? { onDragStart: hooks.onGizmoDragStart } : {}),
     ...(hooks.onGizmoDragChange ? { onDragChange: hooks.onGizmoDragChange } : {}),
+    ...(hooks.onGizmoDragEnd ? { onDragEnd: hooks.onGizmoDragEnd } : {}),
     onCommit: ({ from, to }) => {
       if (hooks.onGizmoCommit) {
         hooks.onGizmoCommit({ from, to });

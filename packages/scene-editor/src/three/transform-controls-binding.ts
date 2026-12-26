@@ -6,10 +6,19 @@ export interface TransformSnapshot {
   scale: [number, number, number];
 }
 
+/** Events `TransformControlsBinding` subscribes to (subset of three's `TransformControlsEventMap`). */
+export type TransformControlsEventType = "mouseDown" | "objectChange" | "mouseUp";
+
 /** Minimal structural interface for THREE.TransformControls (D15 adapter). */
 export interface TransformControlsLike {
-  addEventListener(type: string, listener: (event: { object?: Object3D | unknown }) => void): void;
-  removeEventListener?(type: string, listener?: (event: { object?: Object3D | unknown }) => void): void;
+  addEventListener(
+    type: TransformControlsEventType,
+    listener: (event: { object?: Object3D | unknown }) => void,
+  ): void;
+  removeEventListener?(
+    type: TransformControlsEventType,
+    listener?: (event: { object?: Object3D | unknown }) => void,
+  ): void;
   attach(object: Object3D): void;
   detach(): void;
   /** Optional: enable/disable pointer interaction without detaching selection. */
@@ -22,6 +31,10 @@ export interface TransformControlsLike {
   setTranslationSnap?(snap: number | null): void;
   setRotationSnap?(snap: number | null): void;
   setScaleSnap?(snap: number | null): void;
+  /** Optional: per-axis handle visibility flags (real TransformControls has them). */
+  showX?: boolean;
+  showY?: boolean;
+  showZ?: boolean;
 }
 
 export interface TransformControlsBindingOptions {
@@ -34,9 +47,13 @@ export interface TransformControlsBindingOptions {
   onDragStart?: () => void;
   /** Optional hook fired on every gizmo change during a drag. */
   onDragChange?: () => void;
+  /** Optional hook fired when a drag ends (after commit, or on detach/dispose). */
+  onDragEnd?: () => void;
 }
 
 export interface TransformControlsBinding {
+  /** `true` between `mouseDown` and `mouseUp` (or `detach`/`dispose`). */
+  readonly dragging: boolean;
   /** Call when the attached object is replaced (re-read from position). */
   updateSelectedObject(obj: Object3D | null): void;
   attach(obj: Object3D): void;
@@ -62,9 +79,17 @@ function snapshot(obj: Object3D | { position: Vector3 }): TransformSnapshot {
 export function createTransformControlsBinding(
   options: TransformControlsBindingOptions,
 ): TransformControlsBinding {
-  const { controls, getSelectedObject, onTransform, onDragStart, onDragChange } = options;
+  const { controls, getSelectedObject, onTransform, onDragStart, onDragChange, onDragEnd } =
+    options;
   let selected: Object3D | null = null;
   let from: TransformSnapshot | null = null;
+  let dragging = false;
+
+  const finishDrag = (): void => {
+    if (!dragging) return;
+    dragging = false;
+    onDragEnd?.();
+  };
 
   const onMouseDown = (): void => {
     if (controls.enabled === false) return;
@@ -74,6 +99,7 @@ export function createTransformControlsBinding(
       return;
     }
     from = snapshot(obj);
+    dragging = true;
     onDragStart?.();
   };
 
@@ -85,14 +111,18 @@ export function createTransformControlsBinding(
   const onMouseUp = (): void => {
     if (!from) return;
     const obj = selected ?? getSelectedObject();
+    const start = from;
+    from = null;
     if (!obj) {
-      from = null;
+      finishDrag();
       return;
     }
     const to = snapshot(obj);
-    const start = from;
-    from = null;
-    onTransform({ from: start, to });
+    try {
+      onTransform({ from: start, to });
+    } finally {
+      finishDrag();
+    }
   };
 
   controls.addEventListener("mouseDown", onMouseDown);
@@ -100,6 +130,9 @@ export function createTransformControlsBinding(
   controls.addEventListener("mouseUp", onMouseUp);
 
   return {
+    get dragging(): boolean {
+      return dragging;
+    },
     updateSelectedObject(obj: Object3D | null): void {
       selected = obj;
     },
@@ -110,11 +143,13 @@ export function createTransformControlsBinding(
     detach(): void {
       selected = null;
       from = null;
+      finishDrag();
       controls.detach();
     },
     dispose(): void {
       selected = null;
       from = null;
+      finishDrag();
       controls.removeEventListener?.("mouseDown", onMouseDown);
       controls.removeEventListener?.("objectChange", onObjectChange);
       controls.removeEventListener?.("mouseUp", onMouseUp);

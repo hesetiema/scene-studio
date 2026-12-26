@@ -19,6 +19,7 @@ import type {
   DisplayModeId,
   ToneMappingMode,
   Transform,
+  TransformAxes,
   TransformSnap,
   TransformSpace,
 } from "./runtime-contract";
@@ -56,6 +57,9 @@ export class FakeRuntime implements RuntimeContract {
     setTransformMode: [] as Array<"translate" | "rotate" | "scale">,
     setTransformSpace: [] as TransformSpace[],
     setTransformSnap: [] as TransformSnap[],
+    setTransformAxes: [] as TransformAxes[],
+    invalidate: 0,
+    updateObjectParams: [] as Array<{ id: string; params: Record<string, unknown> | undefined }>,
     setInstancing: [] as boolean[],
     setRenderingPaused: [] as boolean[],
     setCameraByName: [] as Array<string | null>,
@@ -96,6 +100,8 @@ export class FakeRuntime implements RuntimeContract {
   #liveViewEvents = false;
   #transformSpace: TransformSpace = "world";
   #transformSnap: TransformSnap = {};
+  #transformAxes: Required<TransformAxes> = { x: true, y: true, z: true };
+  #isGizmoDragging = false;
 
   async loadDocument(doc: SceneDocument): Promise<void> {
     this.calls.loadDocument.push(doc);
@@ -126,6 +132,18 @@ export class FakeRuntime implements RuntimeContract {
       id,
       material: material === undefined ? undefined : structuredClone(material),
     });
+  }
+
+  updateObjectParams(id: string, params: Record<string, unknown> | undefined): boolean {
+    this.calls.updateObjectParams.push({
+      id,
+      params: params === undefined ? undefined : structuredClone(params),
+    });
+    return true;
+  }
+
+  invalidate(): void {
+    this.calls.invalidate += 1;
   }
 
   clearSelection(): void {
@@ -444,6 +462,45 @@ export class FakeRuntime implements RuntimeContract {
   setTransformSnap(snap: TransformSnap): void {
     this.#transformSnap = { ...this.#transformSnap, ...snap };
     this.calls.setTransformSnap.push({ ...snap });
+  }
+
+  get transformAxes(): Readonly<Required<TransformAxes>> {
+    return { ...this.#transformAxes };
+  }
+
+  setTransformAxes(axes: TransformAxes): void {
+    this.#transformAxes = {
+      x: axes.x ?? this.#transformAxes.x,
+      y: axes.y ?? this.#transformAxes.y,
+      z: axes.z ?? this.#transformAxes.z,
+    };
+    this.calls.setTransformAxes.push({ ...axes });
+  }
+
+  get isGizmoDragging(): boolean {
+    return this.#isGizmoDragging;
+  }
+
+  /** Test helper: simulate starting a gizmo drag. */
+  simulateGizmoDragStart(ids: string[] = []): void {
+    this.#isGizmoDragging = true;
+    this.events.emit("gizmo-drag-start", { ids: [...ids] });
+  }
+
+  /** Test helper: simulate finishing a gizmo drag. */
+  simulateGizmoDragEnd(ids: string[] = []): void {
+    this.#isGizmoDragging = false;
+    this.events.emit("gizmo-drag-end", { ids: [...ids] });
+  }
+
+  /** Test helper: simulate a WebGL context loss. */
+  simulateContextLost(reason = "WebGL context lost"): void {
+    this.events.emit("context-lost", { reason });
+  }
+
+  /** Test helper: simulate a WebGL context restore. */
+  simulateContextRestored(): void {
+    this.events.emit("context-restored", {});
   }
 
   /** Test helper: pretend the camera moved (auto-rotate / damping sample). */

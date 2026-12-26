@@ -3,7 +3,7 @@
 仓库当前版本号为 `0.9.0`（**尚未发到 npm**：`npm view @scenio/scene-editor dist-tags` 实测 `latest` 为 `0.8.0`）。`0.9.0` tag 在**本地**已存在但指向 `0598b33`（Phase 0–3 之前的提交），**origin 上没有该 tag**——发版前必须先移动/重建本地 tag，见 §〇 顶部提示。
 技术架构、设计取舍与实测基准见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；面向 `1.0.0` 与大场景演进的五层最小熵增顶层设计及改进审计见 [docs/TOP_LEVEL_ARCHITECTURE.md](docs/TOP_LEVEL_ARCHITECTURE.md)。
 
-> 当前基线（实测）：SDK 单测 **581 用例 / 62 文件** + playground 单测 **66 用例 / 7 文件**（合计 **647 用例 / 69 文件**），e2e **17 用例 / 8 spec**，`test:boundaries` = SDK **87 文件 / 296 边 / 0 循环 / 0 违规**（25 条许可懒引用）+ Playground **58 文件 / 123 边 / 0 循环 / 0 违规**，`test:release` 与 `test:pack` 全部通过。SDK 单测在 `isolate: false` 下约 12 s（原逐文件隔离约 58 s）。
+> 当前基线（实测）：SDK 单测 **606 用例 / 67 文件** + playground 单测 **66 用例 / 7 文件**（合计 **672 用例 / 74 文件**），e2e **17 用例 / 8 spec**，`test:boundaries` = SDK **93 文件 / 322 边 / 0 循环 / 0 违规**（28 条许可懒引用）+ Playground **58 文件 / 123 边 / 0 循环 / 0 违规**，`test:release` 与 `test:pack`（含零解码器构建门禁）全部通过。SDK 单测在 `isolate: false` 下约 12–30 s（原逐文件隔离约 58 s）。
 
 ---
 
@@ -36,6 +36,9 @@
   - **业务高频 3D 插件 & 后处理钩子（`./three`）**：新增 `createClippingPlugin`（剖切面）、`createMeasurePlugin`（距离/角度测量）、`createAnnotationPlugin`（3D 标注投影）以及 `ThreeRuntime.setCustomRender()` / `RenderLoop.setCustomRender()`（无侵入接入 `EffectComposer`）。
   - **AI / Agent 原生 3D 场景协议（`.` & `./element`）**：新增零 DOM / 零 `three` 的 `SCENE_TOOL_DEFINITIONS`（12 个 JSON-Schema 工具）、`createSceneToolExecutor(editor)` 与 `el.createToolExecutor()`，直接适配 MCP Server 与 LLM Function Calling；对象写入经 Zod 校验 + 可撤销命令，`executeTransaction` 失败时经 `editor.runInTransaction()` 全量回滚（含视图/选区/redo/dirty）。
   - **加载器收口与第一小时 DX**：将 `normalize` / `targetSize` / `inspectMetadata` 与懒加载 `.obj`/`.stl` 收敛至 `createResolverAssetLoader`（`createUniversalAssetLoader` 标记 `@deprecated`，playground 已迁移、仓库内无调用方）；补齐 SSR 安全守卫、`.` 入口零静态 `three`（`B4` 守卫）、`HTMLElementTagNameMap`、StrictMode 插件保留、`llms.txt`、`custom-elements.json` 与 `CHANGELOG.md`。
+- **实战宿主反馈收口（P0/P1 全部落地）**：
+  - 合批标脏 `invalidate()`、`custom` 节点原地更新 `CustomObjectHandle.update` + `updateObjectParams()`、Z-up 一等支持（`upAxis?: "y" | "z"` / `<scene-editor up-axis>`）、受管只读叠加层 `overlayRoot` / `registerOverlay()` / `autoClipPlanes` / `invalidateBounds()`。
+  - Gizmo 轴向约束 `setTransformAxes()` + `isGizmoDragging` + `gizmo-drag-start/end`、WebGL `context-lost` / `context-restored` 事件、受控模式 `syncObjectTransform()` + `<scene-editor history="external">`、`OrbitControlsLike` / `TransformControlsLike` / `Transform` 类型收口，以及解码器 chunk 隔离（零解码器宿主 `vite build` 零 Draco/Basis WASM 残留）。
 
 ---
 
@@ -70,6 +73,24 @@
 1. **推送 `0.9.0` tag 完成 OIDC 发布**：版本号与发布门禁已就绪；注意本地旧 `0.9.0` tag 指向 `0598b33`（见本章顶部），须在最终提交上 `git tag -f 0.9.0` 后再 `git push origin 0.9.0`，由维护者明确执行。
 2. **已完成：Vitest 单测提速**：SDK 配置改为 `pool: "threads"` + `isolate: false`（无 `vi.mock`，happy-dom 文件按文件切换环境，SSR 测试仍保持 node），在本机从 58 s 降到约 12 s（581 用例全绿）。若后续引入模块 mock，需重新评估隔离。
 3. **迈向 `1.0.0` API 冻结前评审**：`BatchTransformCommand` 导出对称性、`RuntimeContract` 六大能力域与 `ResolvedAssetHandle` 契约已在 Phase 0 收口；剩余工作为冻结前最后一次审查元素层与 facade 方法命名对称性及 `1.0.0` semver 承诺。
+
+### 实战宿主反馈（来自 `label-tool` 重构）与 `1.0.0` 收口清单
+
+在真实垂直 3D 标注宿主（KITTI Z-up、高频点云/体素/轨迹叠加层、外部多帧 `TrackStore` 真相源）落地重构验证后，P0 / P1 共 10 项收口已**全部落地**：
+
+- **类型收口**：
+  - `OrbitControlsLike` / `TransformControlsLike` 事件名分别收窄为 `"change" | "start" | "end"` 与 `"mouseDown" | "objectChange" | "mouseUp"`，消除 `three@0.186` 真实控件返回值的类型强转。
+  - `SceneObjectDTO` 与 `SceneDocument` 的 `position / rotation / scale` 对齐为 `Transform` 只读元组类型（保持 Zod 运行时零 `Object.freeze` 开销），支持直接 `{ ...transform }` 展开。
+- **P0（非 glTF / 垂直工业 3D 宿主接入能力）**：
+  1. **合批标脏 `invalidate()`**：`RuntimeContract` / `ThreeRuntime` / `FakeRuntime` / `<scene-editor>` 公开走 `FrameLoop` 脏位合批的 `invalidate()`（区别于同步立即绘制的 `render()`），同 tick 多次标脏合并为单次 WebGL draw。
+  2. **`custom` 节点原地更新钩子**：`CustomObjectHandle` 支持可选 `update?(params, dto): void`，并配套 `runtime.updateObjectParams(id, params)` 与 `el.updateObjectParams(id, params)`，高频外观变更原地生效、无需 `removeObject + addObject`。
+  3. **Z-up 坐标系一等支持（`upAxis?: "y" | "z"`）**：`ThreeRuntimeOptions` 与 `<scene-editor up-axis="y|z">` 提供构造期选项，统一驱动 `camera.up`、默认 `GridHelper` 朝向（XY 平面）、`camera-rig` 旋转基准轴与 `framing` / `autoFrame` / `frameViewer` 方向。
+  4. **受管只读叠加层（Overlay）与裁剪面协作**：`ThreeRuntime` 提供 `overlayRoot` 与 `registerOverlay(object)`（不进文档、不参与拾取/Gizmo/接触阴影/导出，自动纳入 `near/far` 包围盒估算且无文档对象时可供 `autoFrame()` 回退），并提供 `autoClipPlanes?: boolean` / `setAutoClipPlanes()` 与 `invalidateBounds()`。
+- **P1（交互专业度、可观测性与构建产物）**：
+  5. **Gizmo 轴向自由度约束与拖拽态事件**：全链路暴露 `setTransformAxes({ x?, y?, z? })` / `transformAxes`（透传 `TransformControls.showX/Y/Z`）、`isGizmoDragging` 及 `gizmo-drag-start` / `gizmo-drag-end` 事件（含拖拽中 detach 兜底配对）。
+  6. **WebGL 上下文丢失/恢复事件出口**：`RuntimeEventMap` / `SceneEditorEventMap` / `<scene-editor>` 派发 `context-lost` / `context-restored` 事件。
+  7. **外部真相源（Controlled Mode）**：新增无历史同步入口 `syncObjectTransform(id, transform)` 与 `<scene-editor history="internal|external">` 属性；`external` 模式下 Gizmo 提交走静默同步并派发 `transform-commit` / `batch-transform-commit` CustomEvent，且不截获宿主 `Ctrl/Cmd+Z/Y`。
+  8. **零解码器使用时的构建产物瘦身**：`packages/scene-editor/vite.config.ts` 将 `lazy-decoders` 与 `universal-asset-loader` 拆分为独立 chunk（`createDefaultModules()` 延迟求值），并在 `scripts/pack-smoke.mjs` 增加零解码器 Vite 构建门禁，确保仅用 `@scenio/scene-editor` + `@scenio/scene-editor/three` 的宿主 `dist/` 不残留 Draco/Basis WASM。
 
 ### 社区对标与 `1.x` 重点关注方向（借鉴 Pascal Editor / Forge Studio / Prismbox）
 

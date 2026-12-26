@@ -24,11 +24,20 @@ The API may still evolve before `1.0.0`; starting at `1.0.0`, semver applies.
 - **AI / Agent native 3D scene protocol (`.` & `./element`)**: added `SCENE_TOOL_DEFINITIONS` (12 JSON-Schema tools), `createSceneToolExecutor(editor)`, and `el.createToolExecutor()`.
 - **Unified asset loader**: converged optional `normalize`, `targetSize`, and `inspectMetadata` into `createResolverAssetLoader` (marking `createUniversalAssetLoader` `@deprecated`).
 - **Cookbook**: added `docs/RECIPES.md` covering business plugins, `EffectComposer`, MCP/AI tool wiring, and React/Vue/Next.js wrappers.
+- **Vertical 3D host ergonomics (Z-up, overlays, controlled mode, gizmo & context events)**:
+  - Coalesced redraw `invalidate()` on `RuntimeContract` / `ThreeRuntime` / `FakeRuntime` / `<scene-editor>` (distinct from synchronous `render()`).
+  - In-place `custom` object updates via `CustomObjectHandle.update?(params, dto)` and `updateObjectParams(id, params)`.
+  - First-class Z-up support (`upAxis?: "y" | "z"` on `ThreeRuntimeOptions` and `<scene-editor up-axis>`) driving `camera.up`, floor `GridHelper` orientation, turntable yaw axis, and framing.
+  - Managed read-only `overlayRoot` + `registerOverlay(object)` + `invalidateBounds()` + `autoClipPlanes?: boolean` / `setAutoClipPlanes()` (excluded from document/picking/gizmo/export, included in `near/far` clip-plane bounds).
+  - Gizmo axis constraints `setTransformAxes({ x?, y?, z? })` / `transformAxes`, `isGizmoDragging`, and `gizmo-drag-start` / `gizmo-drag-end` events.
+  - `context-lost` / `context-restored` events on `RuntimeEventBus`, `SceneEditor`, and `<scene-editor>`.
+  - Controlled-mode sync `syncObjectTransform(id, transform)` and `<scene-editor history="internal|external">` (dispatches `transform-commit` / `batch-transform-commit` without mutating internal undo history or intercepting host `Ctrl/Cmd+Z/Y`).
 
 ### Fixed
 - **True SSR safety**: `@scenio/scene-editor/element` no longer throws `ReferenceError: HTMLElement is not defined` during SSR evaluation, and `defineSceneEditor()` guards `typeof customElements === "undefined"`.
 - **Headless zero-`three` core**: `@scenio/scene-editor` (`.`) no longer statically imports `three` at module scope (enforced by boundary rule `B4` and `pack-smoke.mjs`).
-- **Bundle hygiene**: externalized `three-mesh-bvh` in Vite build (removing 127 KB duplicate chunk), removed duplicate `zod` devDependency, added `"sideEffects": false`, `sourcemap`, and `declarationMap`.
+- **Bundle hygiene**: externalized `three-mesh-bvh` in Vite build (removing 127 KB duplicate chunk), isolated `lazy-decoders` and `universal-asset-loader` into dedicated chunks so zero-decoder consumers emit no Draco/Basis WASM assets (enforced in `pack-smoke.mjs`), removed duplicate `zod` devDependency, added `"sideEffects": false`, `sourcemap`, and `declarationMap`.
+- **Type narrowing**: narrowed `OrbitControlsLike` / `TransformControlsLike` event names to match `three@0.186` controls without casts, and aligned `SceneObjectDTO` transform tuples to readonly `Transform`.
 - **Frame-loop re-entrancy**: `invalidate()` / `start()` / `stop()` called from inside a frame (`step`, `onFrame` subscribers, `draw`, `afterDraw`) now coalesce into the in-flight frame or book exactly one follow-up rAF — no double-scheduled frames, no recursive draws, and `stop()` mid-frame parks after the current frame.
 - **React StrictMode double-mount**: preserved host-registered plugins across `disconnect → reconnect`, guarded stale async `loadDocument`/`#loadPreview` completions, and cleaned up `runtime.events` subscriptions on disconnect.
 - **Performance**: eliminated per-frame $O(N)$ layout thrashing in hotspot updates (two-pass projection + cached canvas size) and reduced large-scene load progress aggregation from $O(N^2)$ to $O(1)$.

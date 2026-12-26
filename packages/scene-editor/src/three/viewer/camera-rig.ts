@@ -1,15 +1,18 @@
 import * as THREE from "three";
 import type { ViewState } from "../../core/document/schema";
-import type { AutoRotateOptions, CameraControlsOptions } from "../../runtime/runtime-contract";
+import type { AutoRotateOptions, CameraControlsOptions, UpAxis } from "../../runtime/runtime-contract";
 import { createTouchActionOwner } from "./touch-action-owner";
 import { createFrameLoop, type FrameLoop } from "./frame-loop";
+
+/** Events `CameraRig` subscribes to (subset of three's `OrbitControlsEventMap`). */
+export type OrbitControlsEventType = "change" | "start" | "end";
 
 /** Minimal OrbitControls surface the runtime needs (real or injected, D22). */
 export interface OrbitControlsLike {
   update?: () => void;
   dispose: () => void;
   target?: THREE.Vector3;
-  addEventListener?: (type: string, handler: () => void) => void;
+  addEventListener?: (type: OrbitControlsEventType, handler: () => void) => void;
   /* Optional knobs — an injected stub may omit any of them. */
   enabled?: boolean;
   enablePan?: boolean;
@@ -51,6 +54,8 @@ export interface CameraRigOptions {
   onScheduleFrame?: () => void;
   /** Optional override for whether animated ease frames can be scheduled. */
   canAnimate?: () => boolean;
+  /** World vertical axis (`"y"` default, `"z"` for Z-up scenes). Drives turntable yaw axis. */
+  upAxis?: UpAxis;
 }
 
 export interface CameraRig {
@@ -120,6 +125,7 @@ const DEFAULT_DEGREES_PER_SECOND = 30;
 /** Clamp a stalled frame so a backgrounded tab cannot spin the model 180°. */
 const MAX_STEP_SECONDS = 0.1;
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 function nowMs(): number {
   return typeof performance !== "undefined" && typeof performance.now === "function"
@@ -272,10 +278,12 @@ export function createCameraRig(options: CameraRigOptions): CameraRig {
   const scratchTurn = new THREE.Quaternion();
   const scratchSlerp = new THREE.Quaternion();
 
+  const upAxisVector = options.upAxis === "z" ? Z_AXIS : Y_AXIS;
+
   const rotateYaw = (radians: number): void => {
     if (radians === 0) return;
     const target = orbit?.target ?? fallbackTarget;
-    scratchYawOffset.copy(camera.position).sub(target).applyAxisAngle(Y_AXIS, radians);
+    scratchYawOffset.copy(camera.position).sub(target).applyAxisAngle(upAxisVector, radians);
     camera.position.copy(target).add(scratchYawOffset);
     camera.lookAt(target);
   };

@@ -10,6 +10,8 @@ export {
   type TransformMode,
   type TransformSpace,
   type TransformSnap,
+  type TransformAxes,
+  type UpAxis,
   type OrbitControlsLike,
   type AnimationClipInfo,
   type AnimationBlendInfo,
@@ -123,6 +125,7 @@ export {
 export {
   createObjectStore,
   type CustomObjectFactory,
+  type CustomObjectHandle,
   type ObjectStore,
   type ObjectStoreOptions,
 } from "./three/viewer/object-store";

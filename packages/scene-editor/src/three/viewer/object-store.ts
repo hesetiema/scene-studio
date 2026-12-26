@@ -34,6 +34,18 @@ export interface AssetMountedInfo {
   asset: LoadedAsset;
 }
 
+/** Handle returned by a `custom` object factory when it owns lifecycle hooks. */
+export interface CustomObjectHandle {
+  object: THREE.Object3D;
+  /**
+   * Optional in-place update hook invoked by `updateObjectParams(id, params)`.
+   * Mutate the mounted `object` in place to avoid tearing down and remounting
+   * on high-frequency appearance changes.
+   */
+  update?: (params: Record<string, unknown> | undefined, dto: CustomObjectDTO) => void;
+  dispose?: () => void;
+}
+
 /**
  * Convenience type for host-authored factories: a `custom` object's DTO, plus
  * the shape the store accepts back. `ObjectStoreOptions.objectFactories` takes
@@ -42,9 +54,7 @@ export interface AssetMountedInfo {
  */
 export type CustomObjectFactory = (
   dto: CustomObjectDTO,
-) =>
-  | THREE.Object3D
-  | { object: THREE.Object3D; dispose?: () => void };
+) => THREE.Object3D | CustomObjectHandle;
 
 export interface ObjectStoreOptions {
   scene: THREE.Scene;
@@ -121,6 +131,11 @@ export interface ObjectStore {
   /** Replace or clear the material override for one object. */
   setMaterial(id: string, material: MaterialDTO | undefined): void;
   /**
+   * Invoke a `custom` object's optional `update(params, dto)` hook in place.
+   * Returns `true` when the object exists and registered an `update` callback.
+   */
+  updateParams(id: string, params: Record<string, unknown> | undefined): boolean;
+  /**
    * Switch every mounted asset to a `KHR_materials_variants` variant; `null`
    * restores each asset's own materials. Remembered across loads, so a variant
    * set before `src` finishes loading still applies.
@@ -183,6 +198,14 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
   const overrides = new Map<string, MaterialOverrideHandle>();
   /** Loaded assets per object id — the variant tables live on them. */
   const assets = new Map<string, LoadedAsset>();
+  /** In-place update hooks for `custom` objects that returned `{ object, update }`. */
+  const customUpdaters = new Map<
+    string,
+    {
+      update: (params: Record<string, unknown> | undefined, dto: CustomObjectDTO) => void;
+      dto: CustomObjectDTO;
+    }
+  >();
   /** Current selection; mirrors the runtime's `selectedIds`. */
   let selected: ReadonlySet<string> = new Set();
   let variantName: string | null = null;
@@ -334,12 +357,12 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
       }
       const result = factory(dto as CustomObjectDTO) as
         | THREE.Object3D
-        | { object?: THREE.Object3D; dispose?: () => void }
+        | CustomObjectHandle
         | null
         | undefined;
       const bare = result as THREE.Object3D | null | undefined;
       const object =
-        bare?.isObject3D === true ? bare : (result as { object?: THREE.Object3D } | null)?.object;
+        bare?.isObject3D === true ? bare : (result as CustomObjectHandle | null)?.object;
       if (!object || object.isObject3D !== true) {
         throw new SceneEditorError(
           SceneErrorCode.Validation,
@@ -351,11 +374,16 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
       object.name = dto.name;
       applyDtoTransform(object, dto);
       tagSceneObject(object, dto.id);
-      const dispose =
-        bare?.isObject3D === true
-          ? undefined
-          : (result as { dispose?: () => void } | null | undefined)?.dispose;
+      const handle = bare?.isObject3D === true ? undefined : (result as CustomObjectHandle | null | undefined);
+      const dispose = handle?.dispose;
+      if (typeof handle?.update === "function") {
+        customUpdaters.set(dto.id, {
+          update: handle.update,
+          dto: structuredClone(dto as CustomObjectDTO),
+        });
+      }
       register(dto, object, () => {
+        customUpdaters.delete(dto.id);
         removeFromGraph(object);
         dispose?.();
       });
@@ -659,6 +687,18 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
       applyVariantToObject(id, object, assets.get(id)?.variants);
       refreshBatching(id);
     },
+    updateParams(id: string, params: Record<string, unknown> | undefined): boolean {
+      const entry = customUpdaters.get(id);
+      const object = objects.get(id);
+      if (!entry || !object) return false;
+      const nextDto: CustomObjectDTO = { ...entry.dto };
+      if (params === undefined) delete nextDto.params;
+      else nextDto.params = params;
+      entry.dto = nextDto;
+      entry.update(params, nextDto);
+      batcher?.markDirty(object);
+      return true;
+    },
     setVariant(name: string | null): boolean {
       variantName = name;
       applyVariant();
@@ -732,6 +772,7 @@ export function createObjectStore(options: ObjectStoreOptions): ObjectStore {
       objects.clear();
       overrides.clear();
       assets.clear();
+      customUpdaters.clear();
     },
     dispose(): void {
       store.clear();

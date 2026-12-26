@@ -154,8 +154,10 @@ export type {
   RuntimeEventMap,
   SceneRuntimePort,
   Transform,
+  TransformAxes,
   TransformSnap,
   TransformSpace,
+  UpAxis,
 } from "./runtime/runtime-contract";
 export {
   LIGHTING_PRESETS,

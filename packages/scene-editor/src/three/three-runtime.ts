@@ -20,6 +20,8 @@ import type {
   RuntimeEventMap,
   ToneMappingMode,
   Transform,
+  TransformAxes,
+  UpAxis,
 } from "../runtime/runtime-contract";
 import { TypedEventBus } from "../runtime/typed-event-bus";
 import { SceneEditorError, SceneErrorCode } from "../core/events/errors";
@@ -54,7 +56,8 @@ import type { ExplodeRig } from "./viewer/explode-rig";
 import { exportDocumentBlob } from "./document-export";
 
 export type { OrbitControlsLike } from "./viewer/camera-rig";
-export type { TransformMode, TransformSpace, TransformSnap } from "./viewer/gizmo-rig";
+export type { TransformMode, TransformSpace, TransformSnap, TransformAxes } from "./viewer/gizmo-rig";
+export type { UpAxis } from "../runtime/runtime-contract";
 export type { AnimationClipInfo, AnimationBlendInfo } from "./viewer/animation-rig";
 export type { AnimationBlendLayer } from "../runtime/runtime-contract";
 export type { DisplayModeId } from "../runtime/runtime-contract";
@@ -142,6 +145,19 @@ export interface ThreeRuntimeOptions {
    * `"neutral"`, the grayscale studio model-viewer ships as its default.
    */
   environmentPreset?: EnvironmentPreset;
+  /**
+   * World vertical axis (default `"y"`). Pass `"z"` for Z-up domains
+   * (autonomous driving / KITTI / ROS / GIS / CAD): sets `camera.up = (0,0,1)`,
+   * lays the floor `GridHelper` on the XY plane, rotates turntable yaw around
+   * `+Z`, and frames from the Z-up front direction.
+   */
+  upAxis?: UpAxis;
+  /**
+   * Automatically derive `camera.near` / `camera.far` from camera distance and
+   * content + overlay bounds on every draw (default `true`). Set `false` when
+   * the host owns clip planes manually.
+   */
+  autoClipPlanes?: boolean;
 }
 
 /**
@@ -166,6 +182,13 @@ const VIEWER_RADIUS_RATIO = 1.05;
 export class ThreeRuntime implements RuntimeContract {
   readonly events = new TypedEventBus();
   readonly scene = new THREE.Scene();
+  /**
+   * Managed read-only overlay group for high-frequency host visualizations
+   * (point clouds, voxels, trajectories, debug helpers) that must not enter
+   * the document, picking, gizmo selection, contact shadows, or export.
+   * Its bounds are included in automatic `near/far` clip-plane estimation.
+   */
+  readonly overlayRoot = new THREE.Group();
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: RendererHandle;
   readonly #canvas: HTMLCanvasElement;
@@ -213,6 +236,9 @@ export class ThreeRuntime implements RuntimeContract {
   } | null = null;
   /** Authoring chrome on/off (gizmo). Viewers run with `false`. */
   #interactive: boolean;
+  readonly #upAxis: UpAxis;
+  #autoClipPlanes: boolean;
+  #gizmoDragging = false;
   #disposed = false;
   /** True while `exportScene()` or `exportDocument()` is in flight. */
   #exporting = false;
@@ -288,10 +314,14 @@ export class ThreeRuntime implements RuntimeContract {
     this.#canvas = options.canvas;
     this.#transformMode = options.transformMode ?? "translate";
     this.#interactive = options.interactive ?? true;
+    this.#upAxis = options.upAxis ?? "y";
+    this.#autoClipPlanes = options.autoClipPlanes ?? true;
     this.#gizmoFactory = options.transformControlsFactory;
     this.#liveViewEvents = options.liveViewEvents ?? false;
     this.#toneMapping = options.toneMapping ?? "none";
     if (options.exposure !== undefined) this.#exposure = Math.max(0, options.exposure);
+    this.overlayRoot.name = "__scenio-overlay-root";
+    this.scene.add(this.overlayRoot);
     this.#controlsReady = new Promise<void>((resolve) => {
       this.#resolveControlsReady = resolve;
     });
@@ -314,6 +344,7 @@ export class ThreeRuntime implements RuntimeContract {
         selectedId: () => this.#selectedIds[0],
         onGizmoDragStart: () => this.#onGizmoDragStart(),
         onGizmoDragChange: () => this.#onGizmoDragChange(),
+        onGizmoDragEnd: () => this.#onGizmoDragEnd(),
         onGizmoCommit: (payload) => this.#onGizmoCommit(payload),
         emitCapabilityDegraded: (payload) => this.#reportDegradation(payload),
       },
@@ -451,6 +482,67 @@ export class ThreeRuntime implements RuntimeContract {
 
   render(): void {
     this.#render(true);
+  }
+
+  /**
+   * Schedule a coalesced draw on the next animation frame via `FrameLoop`.
+   * Unlike {@link render} (which draws synchronously immediately), calling
+   * `invalidate()` multiple times in the same tick coalesces into one draw.
+   */
+  invalidate(): void {
+    this.#render(false);
+  }
+
+  /** World vertical axis convention configured at construction (`"y"` or `"z"`). */
+  get upAxis(): UpAxis {
+    return this.#upAxis;
+  }
+
+  /** Whether `camera.near` / `camera.far` are derived automatically on each draw. */
+  get autoClipPlanes(): boolean {
+    return this.#autoClipPlanes;
+  }
+
+  /** Enable or disable automatic `camera.near` / `camera.far` derivation. */
+  setAutoClipPlanes(enabled: boolean): void {
+    if (this.#autoClipPlanes === enabled) return;
+    this.#autoClipPlanes = enabled;
+    if (enabled) {
+      this.#invalidateContentBounds();
+      this.#render();
+    }
+  }
+
+  /**
+   * Mount a read-only visualization object under {@link overlayRoot} (never
+   * persisted, picked, gizmo-attached, or exported; included in clip-plane
+   * bounds). Returns an idempotent disposer that detaches it and re-renders.
+   */
+  registerOverlay(object: THREE.Object3D): () => void {
+    if (object.parent !== this.overlayRoot) {
+      this.overlayRoot.add(object);
+    }
+    this.#invalidateContentBounds();
+    this.#render();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (object.parent === this.overlayRoot) {
+        this.overlayRoot.remove(object);
+      }
+      this.#invalidateContentBounds();
+      this.#render();
+    };
+  }
+
+  /**
+   * Invalidate the cached scene + overlay bounds (e.g. after mutating a point
+   * cloud buffer inside {@link overlayRoot}) and schedule a coalesced draw.
+   */
+  invalidateBounds(): void {
+    this.#invalidateContentBounds();
+    this.#render();
   }
 
   /**
@@ -624,6 +716,20 @@ export class ThreeRuntime implements RuntimeContract {
     this.#render();
   }
 
+  /**
+   * Update a `custom` object's `params` in place via its factory handle's
+   * optional `update(params, dto)` hook, avoiding teardown + remount.
+   * Coalesces redraws through `FrameLoop`.
+   */
+  updateObjectParams(id: string, params: Record<string, unknown> | undefined): boolean {
+    const updated = this.#objects.updateParams(id, params);
+    if (!updated) return false;
+    this.#invalidateContentBounds();
+    this.#syncContactShadow();
+    this.#render();
+    return true;
+  }
+
   select(ids: string[]): void {
     this.#selectedIds = [...ids];
     // The store decides eligibility (a selected object gets its own draw call
@@ -670,6 +776,8 @@ export class ThreeRuntime implements RuntimeContract {
     this.#picker.dispose();
     this.#lighting.dispose();
     this.#environment.dispose();
+    this.overlayRoot.clear();
+    this.scene.remove(this.overlayRoot);
     this.#renderLoop?.dispose();
     this.#renderLoop = null;
     this.#customRenderOnResize = null;
@@ -805,6 +913,9 @@ export class ThreeRuntime implements RuntimeContract {
    */
   autoFrame(padding = 0.85): void {
     const box = this.#objects.bounds();
+    if (box.isEmpty() && this.overlayRoot.children.length > 0) {
+      box.expandByObject(this.overlayRoot);
+    }
     if (box.isEmpty()) return;
 
     const center = box.getCenter(new THREE.Vector3());
@@ -817,9 +928,12 @@ export class ThreeRuntime implements RuntimeContract {
     const fitFov = Math.max(Math.min(vFov, hFov), 0.0001);
     const distance = (radius / Math.sin(fitFov / 2)) * Math.max(padding, 0.1);
 
-    // theta = 0°, phi = 75° from +Y → straight in front, 15° above the horizon.
+    // 15° above the horizon: +Z front / +Y up in Y-up; -Y front / +Z up in Z-up.
     const elevation = THREE.MathUtils.degToRad(15);
-    const direction = new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation));
+    const direction =
+      this.#upAxis === "z"
+        ? new THREE.Vector3(0, -Math.cos(elevation), Math.sin(elevation))
+        : new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation));
     this.#cameraRig.cancelEase();
     this.camera.position.copy(center).addScaledVector(direction, distance);
     this.camera.lookAt(center);
@@ -850,7 +964,7 @@ export class ThreeRuntime implements RuntimeContract {
     const centre = this.#objects.bounds();
     if (centre.isEmpty()) return;
     const center = centre.getCenter(new THREE.Vector3());
-    const metrics = measureFraming(this.#framingRoots(), center);
+    const metrics = measureFraming(this.#framingRoots(), center, this.#upAxis);
 
     const halfFov = THREE.MathUtils.degToRad(VIEWER_FRAMED_FOV) / 2;
     const distance = (metrics?.radius ?? this.#sphereRadius(center)) / Math.sin(halfFov);
@@ -859,9 +973,12 @@ export class ThreeRuntime implements RuntimeContract {
     this.camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(vertical));
 
     const orbit = distance * VIEWER_RADIUS_RATIO;
-    // theta = 0°, phi = 75° from +Y → straight in front, 15° above the horizon.
+    // 15° above the horizon: +Z front / +Y up in Y-up; -Y front / +Z up in Z-up.
     const elevation = THREE.MathUtils.degToRad(15);
-    const direction = new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation));
+    const direction =
+      this.#upAxis === "z"
+        ? new THREE.Vector3(0, -Math.cos(elevation), Math.sin(elevation))
+        : new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation));
     this.#cameraRig.cancelEase();
     this.camera.position.copy(center).addScaledVector(direction, orbit);
     this.camera.lookAt(center);
@@ -1222,6 +1339,22 @@ export class ThreeRuntime implements RuntimeContract {
     this.#render();
   }
 
+  /** Current gizmo axis visibility flags (`{ x: true, y: true, z: true }` by default). */
+  get transformAxes(): Readonly<Required<TransformAxes>> {
+    return this.#gizmo.axes;
+  }
+
+  /** Constrain which axes the transform gizmo exposes (e.g. `{ x: false, y: false, z: true }`). */
+  setTransformAxes(axes: TransformAxes): void {
+    this.#gizmo.setAxes(axes);
+    this.#render();
+  }
+
+  /** `true` while the user is actively dragging the transform gizmo. */
+  get isGizmoDragging(): boolean {
+    return this.#gizmoDragging;
+  }
+
   getObjectById(id: string): THREE.Object3D | undefined {
     return this.#objects.get(id);
   }
@@ -1537,6 +1670,8 @@ export class ThreeRuntime implements RuntimeContract {
   }
 
   #onGizmoDragStart(): void {
+    this.#gizmoDragging = true;
+    this.events.emit("gizmo-drag-start", { ids: [...this.#selectedIds] });
     if (this.#selectedIds.length <= 1 || !this.#multiPivot) {
       this.#multiDrag = null;
       return;
@@ -1605,6 +1740,12 @@ export class ThreeRuntime implements RuntimeContract {
     this.#render();
   }
 
+  #onGizmoDragEnd(): void {
+    if (!this.#gizmoDragging) return;
+    this.#gizmoDragging = false;
+    this.events.emit("gizmo-drag-end", { ids: [...this.#selectedIds] });
+  }
+
   #onGizmoCommit(payload: { from: Transform; to: Transform }): void {
     if (this.#multiDrag) {
       this.#onGizmoDragChange();
@@ -1641,6 +1782,7 @@ export class ThreeRuntime implements RuntimeContract {
    * every zoom level stays visible.
    */
   #applyClipPlanes(): void {
+    if (!this.#autoClipPlanes) return;
     const distance = Math.max(this.camera.position.distanceTo(this.#cameraRig.target), 1e-6);
     const radius = this.#contentRadiusValue();
     const near = Math.max(distance * 5e-4, radius * 1e-4, 1e-6);
@@ -1653,10 +1795,13 @@ export class ThreeRuntime implements RuntimeContract {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Cached half-diagonal of the content box; `0` when nothing is mounted. */
+  /** Cached half-diagonal of the content + overlay box; `0` when empty. */
   #contentRadiusValue(): number {
     if (this.#contentRadius === null) {
       const box = this.#objects.bounds();
+      if (this.overlayRoot.children.length > 0) {
+        box.expandByObject(this.overlayRoot);
+      }
       this.#contentRadius = box.isEmpty() ? 0 : box.getSize(new THREE.Vector3()).length() / 2;
     }
     return this.#contentRadius;
@@ -1782,9 +1927,11 @@ export class ThreeRuntime implements RuntimeContract {
       this.#contextLost = true;
       this.#cameraRig.setActive(false);
       this.#stopAnimationLoop();
+      const reason = "WebGL context lost; rendering paused until context is restored";
+      this.events.emit("context-lost", { reason });
       this.events.emit("error", {
         code: SceneErrorCode.RenderInitFailed,
-        message: "WebGL context lost; rendering paused until context is restored",
+        message: reason,
       });
     };
 
@@ -1803,6 +1950,7 @@ export class ThreeRuntime implements RuntimeContract {
           this.#ensureAnimationLoop();
         }
       }
+      this.events.emit("context-restored", {});
     };
 
     target.addEventListener("webglcontextlost", onContextLost);

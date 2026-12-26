@@ -33,6 +33,7 @@ const editor = createSceneEditor({ runtime }); // RuntimeContract required
 | `clearSelection` | `() => void` | |
 | `applyTransform` | `(id, from, to) => void` | One undoable command |
 | `applyBatchTransform` | `(transforms: readonly { id, from, to }[]) => void` | One atomic undoable command across multiple objects (single item delegates to `applyTransform`) |
+| `syncObjectTransform` | `(id, transform) => void` | Silent sync to runtime + document snapshot without entering undo history or marking dirty (controlled-mode hosts) |
 | `addObject` | `(dto) => Promise<void>` | Mounts, then appends to the document. Rejects on duplicate id / missing parent / invalid DTO; the document is never given an object whose asset failed |
 | `removeObject` | `(id) => void` | Removes the object **and its subtree**, children first. One undo step; undo restores the original array order |
 | `reparent` | `(id, parentId) => void` | `undefined` = scene root. Rejects missing parents, self-parenting and cycles |
@@ -57,9 +58,9 @@ top command absorb a later one instead of spending an undo step: `setMaterial` u
 slider drag becomes one undo whose `from` is the value before the gesture. Returning `true`
 means "absorbed" — the absorbed command's effect stays, its history entry does not.
 
-**`SceneEditorEventMap`** (all plain payloads, no CustomEvent): `selection-change` `{ids}` · `history-change` `{canUndo, canRedo, dirty, lastCommand?}` · `document-dirty` `{dirty}` (emitted only on false↔true crossings) · `save-request` `{reason: "manual", document, revision}` · `view-change` `{view: ViewState, source: "interaction" | "api" | "load"}` · `view-changing` `{view: ViewState}` (opt-in, high frequency) · `camera-change` `{position, target, fov}` (always on, camera-only) · `environment-change` `{environment, source: "api" | "load"}` (edge-triggered) · `progress` `{totalProgress, reason}` · `load` `{sceneId}` · `play` `{objectId, index, name}` · `pause` `{}` · `loop` `{count, name}` · `finished` `{objectId, name}` · `capability-degraded` `{capability: "ibl" | "webgpu" | "contact-shadow", reason}` · `poster-dismissed` `{}` (element-only) · `visibility-change` `{visible: boolean}` (**element-only** — the facade has no DOM and never emits it) · `model-visibility` `{visible: boolean}` (element-only; `loaded` × in-viewport × poster dismissed) · `error` `{code, message, cause?}`.
+**`SceneEditorEventMap`** (all plain payloads, no CustomEvent): `selection-change` `{ids}` · `history-change` `{canUndo, canRedo, dirty, lastCommand?}` · `document-dirty` `{dirty}` (emitted only on false↔true crossings) · `save-request` `{reason: "manual", document, revision}` · `view-change` `{view: ViewState, source: "interaction" | "api" | "load"}` · `view-changing` `{view: ViewState}` (opt-in, high frequency) · `camera-change` `{position, target, fov}` (always on, camera-only) · `environment-change` `{environment, source: "api" | "load"}` (edge-triggered) · `progress` `{totalProgress, reason}` · `load` `{sceneId}` · `play` `{objectId, index, name}` · `pause` `{}` · `loop` `{count, name}` · `finished` `{objectId, name}` · `capability-degraded` `{capability: "ibl" | "webgpu" | "contact-shadow", reason}` · `gizmo-drag-start` `{ids}` · `gizmo-drag-end` `{ids}` · `context-lost` `{reason}` · `context-restored` `{}` · `poster-dismissed` `{}` (element-only) · `visibility-change` `{visible: boolean}` (**element-only** — the facade has no DOM and never emits it) · `model-visibility` `{visible: boolean}` (element-only; `loaded` × in-viewport × poster dismissed) · `error` `{code, message, cause?}`.
 
-`SceneEditorElementEventMap` = the map above, with `load` widened to `{sceneId, url: string | null}`, plus `scene-ready: null`. It is the typed source for `el.addEventListener(...)`.
+`SceneEditorElementEventMap` = the map above, with `load` widened to `{sceneId, url: string | null}`, plus `scene-ready: null`, `transform-commit` `{id, from, to}`, and `batch-transform-commit` `{transforms}`. It is the typed source for `el.addEventListener(...)`.
 
 **`dirty` is a comparison, not a latch.** Command edits are dirty by undo depth, so undoing
 back to the saved point clears the flag by itself. A view edit has no undo step (it is
@@ -315,6 +316,10 @@ type Transform = {
 | `history-change` | `{ canUndo, canRedo, dirty, lastCommand? }` |
 | `transform-commit` | `{ id, from: Transform, to: Transform }` — one completed gizmo drag |
 | `batch-transform-commit` | `{ transforms: readonly { id, from: Transform, to: Transform }[] }` — one completed multi-select gizmo drag |
+| `gizmo-drag-start` | `{ ids: string[] }` — user started dragging the transform gizmo |
+| `gizmo-drag-end` | `{ ids: string[] }` — user finished or cancelled/detached a gizmo drag |
+| `context-lost` | `{ reason: string }` — renderer WebGL context was lost and rendering paused |
+| `context-restored` | `{}` — renderer WebGL context was restored and internal GPU state rebuilt |
 | `error` | `{ code: string, message: string, cause? }` |
 | `view-change` | `{ view: ViewState }` — a **user** interaction ended; never emitted while `applyViewState` runs |
 | `view-changing` | `{ view: ViewState }` — in-flight camera sample; only after `setLiveViewEvents(true)`, never during `applyViewState`, and only when the camera actually moved |
@@ -429,7 +434,7 @@ Web Component wrapper. No stylesheet side effect — the host styles the element
 | `SceneEditorElement` | The custom element class |
 | `CAPTURED_COMBOS` | `readonly ["ctrl+z", "ctrl+shift+z", "ctrl+y", "g", "r", "s"]` — keyboard capture list |
 | `downloadBlob(blob, filename?)` | Save a `Blob` via a temporary anchor. Returns the name used (sanitized, timestamped when empty), so a toast can show it |
-| Types | `CameraOrbit`, `GateCapability`, `HotspotConfig`, `HotspotData`, `HotspotVector`, `KeyboardShortcutsMode`, `RuntimeFactoryOptions`, `SceneEditorMode`, `SceneEditorRuntimeFactory`, `SceneExportOptions`, `SessionPhase`, `VisibilityObserver`, `VisibilityObserverFactory` |
+| Types | `CameraOrbit`, `GateCapability`, `HistoryMode`, `HotspotConfig`, `HotspotData`, `HotspotVector`, `KeyboardShortcutsMode`, `RuntimeFactoryOptions`, `SceneEditorMode`, `SceneEditorRuntimeFactory`, `SceneExportOptions`, `SessionPhase`, `TransformAxes`, `UpAxis`, `VisibilityObserver`, `VisibilityObserverFactory` |
 
 ### Saving what you exported
 
@@ -558,6 +563,13 @@ The base URL holds three's own payload layout — copying `node_modules/three/ex
 | `keyboard-shortcuts` / `keyboardShortcuts` | attribute / property | Keyboard shortcut ownership: `"auto"` (default) handles editor undo/redo + viewer camera keys; `"none"` hands the entire key space to the host |
 | `sessionPhase` | getter | Current lifecycle/interaction phase from `SessionGate`: `"booting"` \| `"viewing"` \| `"editing"` \| `"exporting"` \| `"disposed"` |
 | `transformSnap` / `setTransformSnap(snap)` | property / method | Gizmo snap increments (`{ translation?, rotation?, scale? }`, rotation in radians; `null` disables snapping on all axes). Pre-connect writes are remembered and pushed on init |
+| `transformAxes` / `setTransformAxes(axes)` | property / method | Per-axis gizmo handle visibility (`TransformAxes`: `{ x?, y?, z? }`). Pre-connect writes are remembered and pushed on init |
+| `isGizmoDragging` | getter | `true` while the user is actively dragging the transform gizmo |
+| `upAxis` / `up-axis` | property / attr | Construction-time vertical axis (`UpAxis`: `"y"` default or `"z"` for Z-up domains) |
+| `history` / `history` | property / attr | History ownership (`HistoryMode`: `"internal"` default or `"external"` controlled mode where gizmo commits call `syncObjectTransform` + emit `transform-commit` / `batch-transform-commit` and Ctrl/Cmd+Z/Y are left to the host) |
+| `syncObjectTransform(id, transform)` | method | Update runtime + document snapshot without entering undo history or marking dirty |
+| `updateObjectParams(id, params)` | method | Invoke a `custom` node's in-place `update(params, dto)` hook |
+| `invalidate()` | method | Request a coalesced next-frame draw via `FrameLoop` |
 | `addObject(dto)` | method | Async; resolves after the object is mounted and recorded |
 | `removeObject(id)` / `reparent(id, parentId)` / `setMaterial(id, material)` | method | Undoable object-graph edits (see the facade table above) |
 | `cloneObject(id, options?)` | method | Async; resolves with the copy's root id (see the facade table above) |
@@ -704,10 +716,12 @@ interface ThreeRuntimeOptions {
   assetCache?: AssetCache;
   objectFactories?: ReadonlyMap<string, ObjectFactory>; // host factories for `custom` nodes
   transformMode?: TransformMode; // default: "translate"
+  upAxis?: UpAxis; // "y" (default) | "z" (Z-up camera, XY grid, turntable & framing)
+  autoClipPlanes?: boolean; // default: true; false keeps host-owned camera.near / camera.far
 }
 ```
 
-Public members: `scene`, `camera`, `renderer`, `events`, `controlsReady`, `resize(w?, h?)`, `interactive` (getter), `setInteractive(on)`, `instancing` (via `setInstancing(on)`), `resourceStats` (getter), `transformMode` (getter), `setTransformMode(mode)`, `transformSpace` (getter), `setTransformSpace(space)`, `setTransformSnap(snap)`, `onFrame(callback)`, `registerObjectFactory(name, factory)`, `rendererBackend` (getter). Scene/camera/lights/grid are engine state — never persisted.
+Public members: `scene`, `overlayRoot`, `camera`, `renderer`, `events`, `controlsReady`, `upAxis`, `autoClipPlanes`, `setAutoClipPlanes(enabled)`, `registerOverlay(object)`, `invalidateBounds()`, `invalidate()`, `render()`, `resize(w?, h?)`, `interactive` (getter), `setInteractive(on)`, `instancing` (via `setInstancing(on)`), `resourceStats` (getter), `transformMode` (getter), `setTransformMode(mode)`, `transformSpace` (getter), `setTransformSpace(space)`, `setTransformSnap(snap)`, `transformAxes` (getter), `setTransformAxes(axes)`, `isGizmoDragging` (getter), `updateObjectParams(id, params)`, `onFrame(callback)`, `registerObjectFactory(name, factory)`, `rendererBackend` (getter). Scene/camera/lights/grid/overlayRoot are engine state — never persisted.
 
 Export surface: `exportScene({ binary? })` writes the **live** roots (`ArrayBuffer` / `.gltf` JSON string); `exportDocument(doc, { format? })` writes a document's stored transforms as a `Blob` (`glb` default, `gltf`, `obj`). The second one exists because preview state lives on the same objects — an exploded view or a display-mode material would otherwise end up in the file. Both import their exporter on demand, and neither carries animation clips (clips belong to the asset, not the document).
 
@@ -731,7 +745,7 @@ Export surface: `exportScene({ binary? })` writes the **live** roots (`ArrayBuff
 
 **Asset static merge.** Draw-call batching only folds *instanced* repeats; a glTF modelled as 200 separate meshes that share one material is still 200 draw calls. On mount, `mergeAssetMeshes()` concatenates those meshes (baking each node's transform into its geometry) into one mesh per material. It is applied only where identity does not matter: the asset must have **no animation clips** and **no `KHR_materials_variants`** (a variant switch rewrites `mesh.material` per node), and each merged mesh must be a leaf with one opaque material and no skin/morph. Picking is unaffected — every node of an asset already reports the document object id. Measured: 200 same-material boxes → 1 mesh in ~25 ms. The merge is undone (and its buffers freed) on `remove()`.
 
-**Clip planes** are content-relative, not constants: every render re-derives `near = max(distance·5e-4, radius·1e-4)` and `far = max(distance·50, radius·50)` from the camera→target distance and the cached content radius. That is what keeps a 10³-unit CAD assembly and a 10⁵-unit terrain both visible through `autoFrame()` / `frameViewer()` and every dolly in between.
+**Clip planes & overlays.** Clip planes are content-relative by default (`autoClipPlanes: true`): every render re-derives `near = max(distance·5e-4, radius·1e-4)` and `far = max(distance·50, radius·50)` from the camera→target distance and the cached content + `overlayRoot` radius (keeps both 10³ CAD assemblies and 10⁵ terrains/point clouds visible). Mount high-frequency read-only visuals (point clouds, trajectories, voxels) under `overlayRoot` or via `registerOverlay(object)` so they stay out of the document, picking, gizmo, contact shadows, and export; call `invalidateBounds()` after mutating overlay geometry, or opt out with `autoClipPlanes: false` / `setAutoClipPlanes(false)`.
 
 Viewer-side policy setters (all optional on `RuntimeContract`, all presentation-only — they never touch the document):
 
@@ -747,7 +761,7 @@ Viewer-side policy setters (all optional on `RuntimeContract`, all presentation-
 | `setTouchAction(value)` | Holds the canvas's `touch-action` against `OrbitControls` **and** `TransformControls`, which both write `none` on connect from their own async imports (see `viewer/touch-action-owner.ts`) |
 | `setEnvironmentImage(url \| null)` / `setSkyboxImage(url \| null, { asEnvironment })` | Custom HDR/EXR/LDR light probe and backdrop. `skybox` doubles as the probe when no `environment-image` URL is set, so one download lights and shows |
 
-**Gizmo mode, space, and snap.** `TransformMode = "translate" | "rotate" | "scale"`, `TransformSpace = "world" | "local"`, `TransformSnap = { translation?: number | null; rotation?: number | null; scale?: number | null }`. `setTransformMode()`, `setTransformSpace()`, and `setTransformSnap()` are safe before the TransformControls addon finishes loading — values are remembered and applied on mount, so a host toolbar can bind them during boot:
+**Gizmo mode, space, snap, and axes.** `TransformMode = "translate" | "rotate" | "scale"`, `TransformSpace = "world" | "local"`, `TransformSnap = { translation?: number | null; rotation?: number | null; scale?: number | null }`, `TransformAxes = { x?: boolean; y?: boolean; z?: boolean }`. `setTransformMode()`, `setTransformSpace()`, `setTransformSnap()`, and `setTransformAxes()` are safe before the TransformControls addon finishes loading — values are remembered and applied on mount, so a host toolbar can bind them during boot:
 
 ```ts
 const runtime = new ThreeRuntime({ canvas });
@@ -847,7 +861,7 @@ Meshes above `bvhThreshold` triangles are raycast through a `MeshBVH` (`three-me
 | `applyMaterialFields(material, dto)` | Writes only the declared fields; derives `transparent` / `depthWrite` from `opacity`; unsupported parameters (e.g. `metalness` on an unlit material) are skipped |
 | `applyMaterialOverride(object, dto)` | Walks a subtree, **clones** each mesh material before writing, returns the clones for the caller to dispose. Cloning is required: `Object3D.clone()` shares materials with the cached asset |
 | `PlaceholderObject` | type: `{ object: THREE.Mesh; dispose: () => void }` |
-| `CustomObjectFactory` | type: `(dto: CustomObjectDTO) => THREE.Object3D \| { object: THREE.Object3D; dispose?: () => void }`. Registered on the runtime / `createObjectStore` under the name a `custom` node carries in `factory`. The store still owns name, transform, `userData` tagging, parenting and batching; the factory only builds content |
+| `CustomObjectFactory` / `CustomObjectHandle` | type: `(dto: CustomObjectDTO) => THREE.Object3D \| CustomObjectHandle`, where `CustomObjectHandle = { object: THREE.Object3D; update?(params, dto): void; dispose?(): void }`. Registered on the runtime / `createObjectStore` under the name a `custom` node carries in `factory`. The store still owns name, transform, `userData` tagging, parenting and batching; the factory only builds and optionally updates content in place |
 
 ### Example plugin
 

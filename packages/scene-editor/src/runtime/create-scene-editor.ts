@@ -102,11 +102,19 @@ export type SceneEditorEventMap = {
    * fires — listen on the element instead.
    */
   "visibility-change": { visible: boolean };
+  /** Fired when the user starts dragging the transform gizmo. */
+  "gizmo-drag-start": { ids: string[] };
+  /** Fired when the user finishes (or cancels/detaches) a transform gizmo drag. */
+  "gizmo-drag-end": { ids: string[] };
+  /** Fired when the renderer's WebGL context is lost and rendering pauses. */
+  "context-lost": { reason: string };
+  /** Fired after the renderer's WebGL context is restored and internal GPU state rebuilt. */
+  "context-restored": Record<string, never>;
   error: { code: string; message: string; cause?: unknown };
 };
 
 /**
- * Full element contract: facade events plus the two DOM-only ones. Element
+ * Full element contract: facade events plus the DOM-only ones. Element
  * listeners are typed against this map; `SceneEditorEventMap` deliberately
  * still carries `visibility-change` so one import describes both surfaces.
  */
@@ -115,6 +123,12 @@ export type SceneEditorElementEventMap = Omit<SceneEditorEventMap, "load"> & {
   "scene-ready": null;
   /** The element adds the `src` URL; headless hosts get `url: null`. */
   load: { sceneId: string; url: string | null };
+  /** Fired when a single-object gizmo drag commits (especially useful in `history="external"` mode). */
+  "transform-commit": { id: string; from: Transform; to: Transform };
+  /** Fired when a multi-select gizmo drag commits (especially useful in `history="external"` mode). */
+  "batch-transform-commit": {
+    transforms: readonly { id: string; from: Transform; to: Transform }[];
+  };
 };
 
 export interface CreateSceneEditorOptions {
@@ -148,6 +162,11 @@ export interface SceneEditor {
   applyBatchTransform(
     transforms: readonly { id: string; from: Transform; to: Transform }[],
   ): void;
+  /**
+   * Synchronize one object's transform into both runtime and document snapshot
+   * without entering the undo stack or marking dirty (controlled-mode hosts).
+   */
+  syncObjectTransform(id: string, transform: Transform): void;
 
   /**
    * Object commands. `add`/`remove` above are *selection* helpers — these edit
@@ -288,6 +307,18 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
       this.runtime.events.on("capability-degraded", (payload) => {
         this.#emit("capability-degraded", payload);
       }),
+      this.runtime.events.on("gizmo-drag-start", (payload) => {
+        this.#emit("gizmo-drag-start", { ids: [...payload.ids] });
+      }),
+      this.runtime.events.on("gizmo-drag-end", (payload) => {
+        this.#emit("gizmo-drag-end", { ids: [...payload.ids] });
+      }),
+      this.runtime.events.on("context-lost", (payload) => {
+        this.#emit("context-lost", payload);
+      }),
+      this.runtime.events.on("context-restored", (payload) => {
+        this.#emit("context-restored", payload);
+      }),
       // Runtime failures (asset resolve/load, render) are one error channel for
       // hosts — the element docs promise `error` is the reliable surface (D6).
       this.runtime.events.on("error", (payload) => {
@@ -384,6 +415,11 @@ class SceneEditorFacade implements SceneEditor, PluginHostEditor {
   ): void {
     this.#assertLive();
     this.#controller.applyBatchTransform(transforms);
+  }
+
+  syncObjectTransform(id: string, transform: Transform): void {
+    this.#assertLive();
+    this.#controller.syncObjectTransform(id, transform);
   }
 
   async addObject(dto: SceneObjectDTO): Promise<void> {

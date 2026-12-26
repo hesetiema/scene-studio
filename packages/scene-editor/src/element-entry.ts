@@ -10,6 +10,7 @@ export {
   CAPTURED_COMBOS,
   type CameraOrbit,
   type GateCapability,
+  type HistoryMode,
   type HotspotConfig,
   type HotspotData,
   type HotspotVector,
@@ -23,6 +24,6 @@ export {
   type VisibilityObserverFactory,
 } from "./element/scene-editor-element";
 export type { SceneEditorElementEventMap } from "./runtime/create-scene-editor";
-export type { TransformSnap, TransformSpace } from "./runtime/runtime-contract";
+export type { TransformAxes, TransformSnap, TransformSpace, UpAxis } from "./runtime/runtime-contract";
 export { createSrcDocument, SRC_ASSET_ID, SRC_SCENE_ID } from "./element/src-document";
 export { downloadBlob } from "./element/download";

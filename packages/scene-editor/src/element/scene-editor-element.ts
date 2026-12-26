@@ -7,8 +7,10 @@ import type {
   ObjectFactory,
   RuntimeContract,
   Transform,
+  TransformAxes,
   TransformSnap,
   TransformSpace,
+  UpAxis,
 } from "../runtime/runtime-contract";
 import type {
   MaterialDTO,
@@ -107,6 +109,11 @@ export interface RuntimeFactoryOptions {
    * still applies it.
    */
   instancing?: boolean;
+  /**
+   * World vertical axis (`"y"` default, `"z"` for Z-up domains), derived from
+   * the construction-time `up-axis` attribute.
+   */
+  upAxis?: UpAxis;
 }
 
 export type SceneEditorRuntimeFactory = (
@@ -298,6 +305,24 @@ export type SceneEditorMode = "viewer" | "editor";
  */
 export type KeyboardShortcutsMode = "auto" | "none";
 
+/**
+ * Undo/redo history ownership (`history`):
+ * - `"internal"` (default): element records gizmo commits into its own undo stack.
+ * - `"external"`: controlled mode for hosts with their own store/undo stack —
+ *   gizmo commits sync silently (`syncObjectTransform`) and emit `transform-commit`
+ *   / `batch-transform-commit` events without touching the internal undo stack,
+ *   and Ctrl/Cmd+Z/Y keys are left to the host.
+ */
+export type HistoryMode = "internal" | "external";
+
+function historyModeFrom(value: string | null): HistoryMode {
+  return value?.trim().toLowerCase() === "external" ? "external" : "internal";
+}
+
+function upAxisFrom(value: string | null): UpAxis {
+  return value?.trim().toLowerCase() === "z" ? "z" : "y";
+}
+
 function keyboardShortcutsFrom(value: string | null): KeyboardShortcutsMode {
   const normalized = value?.trim().toLowerCase();
   if (normalized === "none" || normalized === "off" || normalized === "false") {
@@ -349,6 +374,7 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
       ...(options?.environmentPreset ? { environmentPreset: options.environmentPreset } : {}),
       ...(options?.interactive === undefined ? {} : { interactive: options.interactive }),
       ...(options?.instancing === undefined ? {} : { instancing: options.instancing }),
+      ...(options?.upAxis === undefined ? {} : { upAxis: options.upAxis }),
     });
   };
 
@@ -532,6 +558,29 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
   }
 
   /**
+   * World vertical axis (`up-axis="y|z"`, default `"y"`). Construction-time
+   * attribute read when the runtime is created.
+   */
+  get upAxis(): UpAxis {
+    return upAxisFrom(this.getAttribute("up-axis"));
+  }
+
+  set upAxis(value: UpAxis) {
+    this.setAttribute("up-axis", upAxisFrom(value));
+  }
+
+  /**
+   * Undo/redo history ownership (`history="internal|external"`, default `"internal"`).
+   */
+  get history(): HistoryMode {
+    return historyModeFrom(this.getAttribute("history"));
+  }
+
+  set history(value: HistoryMode) {
+    this.setAttribute("history", historyModeFrom(value));
+  }
+
+  /**
    * Viewport shading (`display-mode`): `studio` (default) / `xray` /
    * `wireframe` / `normal` / `clay`. Presentation only — the document's
    * materials are untouched, and batched instances are covered too.
@@ -665,6 +714,8 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
   readonly #gate = new SessionGate();
   /** Remembered gizmo snap increments so pre-connect writes survive until init. */
   #transformSnap: TransformSnap = {};
+  /** Remembered gizmo axis visibility flags so pre-connect writes survive until init. */
+  #transformAxes: TransformAxes | null = null;
 
   /* ------------------------------------------------------ playback state ---- */
   /** Set by `pause()`: an explicit transport stop outranks `autoplay` for later loads. */
@@ -1125,6 +1176,29 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
     this.#requireEditor().applyBatchTransform(transforms);
   }
 
+  /**
+   * Synchronize one object's transform into both runtime and document snapshot
+   * without pushing onto the undo stack or marking dirty (controlled-mode hosts).
+   */
+  syncObjectTransform(id: string, transform: Transform): void {
+    this.#assertNotExporting("sync an object transform");
+    this.#requireEditor().syncObjectTransform(id, transform);
+  }
+
+  /**
+   * Update a `custom` object's `params` in place via its factory handle's
+   * optional `update(params, dto)` hook. Returns `true` when an updater ran.
+   */
+  updateObjectParams(id: string, params: Record<string, unknown> | undefined): boolean {
+    if (this.#gate.exporting) return false;
+    return this.#editor?.runtime.updateObjectParams?.(id, params) ?? false;
+  }
+
+  /** Request a coalesced next-frame draw via the runtime's `FrameLoop`. */
+  invalidate(): void {
+    this.#editor?.runtime.invalidate?.();
+  }
+
   /** Switch gizmo transform mode (`"translate"`, `"rotate"`, or `"scale"`). */
   setTransformMode(mode: "translate" | "rotate" | "scale"): void {
     if (this.#gate.exporting) return;
@@ -1167,6 +1241,33 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
       snap === null ? { translation: null, rotation: null, scale: null } : { ...snap };
     this.#transformSnap = { ...this.#transformSnap, ...normalized };
     this.#editor?.runtime.setTransformSnap?.(normalized);
+  }
+
+  /** Current gizmo axis visibility flags (`{ x: true, y: true, z: true }` by default). */
+  get transformAxes(): Readonly<Required<TransformAxes>> {
+    const runtimeAxes = this.#editor?.runtime.transformAxes;
+    if (runtimeAxes) return { ...runtimeAxes };
+    return {
+      x: this.#transformAxes?.x ?? true,
+      y: this.#transformAxes?.y ?? true,
+      z: this.#transformAxes?.z ?? true,
+    };
+  }
+
+  set transformAxes(axes: TransformAxes) {
+    this.setTransformAxes(axes);
+  }
+
+  /** Constrain which axes the transform gizmo exposes (e.g. `{ x: false, y: false, z: true }`). */
+  setTransformAxes(axes: TransformAxes): void {
+    if (this.#gate.exporting) return;
+    this.#transformAxes = { ...(this.#transformAxes ?? {}), ...axes };
+    this.#editor?.runtime.setTransformAxes?.(axes);
+  }
+
+  /** `true` while the user is actively dragging the transform gizmo. */
+  get isGizmoDragging(): boolean {
+    return this.#editor?.runtime.isGizmoDragging ?? false;
   }
 
   async addObject(dto: SceneObjectDTO): Promise<void> {
@@ -1955,12 +2056,14 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
     const environmentPreset = this.#attrs.environmentPreset();
     const interactive = this.mode === "editor";
     const instancing = this.instancing;
+    const upAxis = this.upAxis;
     const factory = this.#runtimeFactory ?? SceneEditorElement.runtimeFactory;
     const runtime = factory(canvas, {
       assetResolver,
       environmentPreset,
       interactive,
       instancing,
+      upAxis,
       getDecoders: () => {
         // Host-assigned instances win over the bundle: a host that built its
         // own KTX2Loader (or pointed Draco somewhere specific) meant it.
@@ -2007,6 +2110,9 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
     }
     if (Object.keys(this.#transformSnap).length > 0) {
       runtime.setTransformSnap?.({ ...this.#transformSnap });
+    }
+    if (this.#transformAxes !== null) {
+      runtime.setTransformAxes?.({ ...this.#transformAxes });
     }
     // Everything the attributes declare, in the connect-time order; the
     // environment preset is re-pushed inside (factory option or not).
@@ -2093,14 +2199,25 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
       this.addEventListener(type, onFirstInteraction, { signal, passive: true });
     }
 
-    // One TransformControls drag → one undoable command (D15 / P2-T6).
+    // One TransformControls drag → one undoable command in internal history mode,
+    // or a silent sync + CustomEvent in `history="external"` controlled mode.
     const offTransform = runtime.events.on("transform-commit", ({ id, from, to }) => {
       if (this.#gate.exporting) return;
-      editor.applyTransform(id, from, to);
+      if (this.history === "external") {
+        editor.syncObjectTransform(id, to);
+      } else {
+        editor.applyTransform(id, from, to);
+      }
+      this.dispatchEvent(new CustomEvent("transform-commit", { detail: { id, from, to } }));
     });
     const offBatchTransform = runtime.events.on("batch-transform-commit", ({ transforms }) => {
       if (this.#gate.exporting) return;
-      editor.applyBatchTransform(transforms);
+      if (this.history === "external") {
+        for (const entry of transforms) editor.syncObjectTransform(entry.id, entry.to);
+      } else {
+        editor.applyBatchTransform(transforms);
+      }
+      this.dispatchEvent(new CustomEvent("batch-transform-commit", { detail: { transforms } }));
     });
     signal.addEventListener(
       "abort",
@@ -2216,6 +2333,18 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
     // the scene did render.
     editor.on("capability-degraded", (payload) => {
       this.dispatchEvent(new CustomEvent("capability-degraded", { detail: payload }));
+    });
+    editor.on("gizmo-drag-start", (payload) => {
+      this.dispatchEvent(new CustomEvent("gizmo-drag-start", { detail: payload }));
+    });
+    editor.on("gizmo-drag-end", (payload) => {
+      this.dispatchEvent(new CustomEvent("gizmo-drag-end", { detail: payload }));
+    });
+    editor.on("context-lost", (payload) => {
+      this.dispatchEvent(new CustomEvent("context-lost", { detail: payload }));
+    });
+    editor.on("context-restored", (payload) => {
+      this.dispatchEvent(new CustomEvent("context-restored", { detail: payload }));
     });
     editor.on("load", (payload) => {
       // A preview is *one* asset, so the store's "partial success" rule (skip
@@ -2355,10 +2484,17 @@ export class SceneEditorElement extends SSRSafeHTMLElement {
     if (!this.#gate.can("navigate")) return;
     // Editor keys (undo/redo + reserved G/R/S) are authoring commands; a viewer
     // must not swallow them, so the browser keeps the whole key space.
-    if (this.#gate.can("edit")) editor.handleKeyDown(event as KeyboardEvent);
+    // In `history="external"` mode, leave Ctrl/Cmd+Z / Ctrl/Cmd+Y to the host.
+    const key = event as KeyboardEvent;
+    const isUndoRedoKey =
+      (key.ctrlKey || key.metaKey) &&
+      !key.altKey &&
+      (key.key.toLowerCase() === "z" || key.key.toLowerCase() === "y");
+    if (this.#gate.can("edit") && !(this.history === "external" && isUndoRedoKey)) {
+      editor.handleKeyDown(key);
+    }
     // Viewer navigation is the fallback for keys the editor did not claim, so a
     // host with edit shortcuts never loses them to camera keys.
-    const key = event as KeyboardEvent;
     if (!key.defaultPrevented) this.#handleViewerKey(key);
   };
 

@@ -1,5 +1,5 @@
 import type * as THREE from "three";
-import type { TransformSnap, TransformSpace } from "../../runtime/runtime-contract";
+import type { TransformAxes, TransformSnap, TransformSpace } from "../../runtime/runtime-contract";
 import {
   createTransformControlsBinding,
   type TransformControlsBinding,
@@ -7,7 +7,7 @@ import {
   type TransformSnapshot,
 } from "../transform-controls-binding";
 
-export type { TransformSnap, TransformSpace } from "../../runtime/runtime-contract";
+export type { TransformAxes, TransformSnap, TransformSpace } from "../../runtime/runtime-contract";
 
 /** Gizmo mode exposed by the three runtime (translate is the default tool). */
 export type TransformMode = "translate" | "rotate" | "scale";
@@ -30,6 +30,8 @@ export interface GizmoRigOptions {
   onDragStart?: () => void;
   /** Optional hook fired on every gizmo change during a drag. */
   onDragChange?: () => void;
+  /** Optional hook fired when a drag ends (after commit, or on detach/dispose). */
+  onDragEnd?: () => void;
   /** One completed drag → one command (D15). */
   onCommit: (payload: { from: TransformSnapshot; to: TransformSnapshot }) => void;
   /** Injectable seam: defaults to three's TransformControls, lazily imported. */
@@ -43,12 +45,15 @@ export interface GizmoRig {
   readonly mode: TransformMode;
   readonly space: TransformSpace;
   readonly snap: Readonly<TransformSnap>;
+  readonly axes: Readonly<Required<TransformAxes>>;
+  readonly dragging: boolean;
   mount(controls: GizmoControls | null | undefined): void;
   /** Lazily import three's TransformControls. Never rejects. */
   mountDefault(): Promise<void>;
   setMode(mode: TransformMode): void;
   setSpace(space: TransformSpace): void;
   setSnap(snap: TransformSnap): void;
+  setAxes(axes: TransformAxes): void;
   /** Temporarily pause/resume gizmo pointer handling without clearing selection. */
   setEnabled(enabled: boolean): void;
   /** Re-attach (or detach) the gizmo after a selection change. */
@@ -67,6 +72,7 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
   let mode = options.initialMode;
   let space: TransformSpace = options.initialSpace ?? "world";
   let snap: TransformSnap = {};
+  let axes: Required<TransformAxes> = { x: true, y: true, z: true };
   let enabled = true;
   let resolved = false;
   let mountGen = 0;
@@ -76,6 +82,13 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
     if ("translation" in next) target.setTranslationSnap?.(next.translation ?? null);
     if ("rotation" in next) target.setRotationSnap?.(next.rotation ?? null);
     if ("scale" in next) target.setScaleSnap?.(next.scale ?? null);
+  };
+
+  const applyAxes = (target: GizmoControls | null, next: Required<TransformAxes>): void => {
+    if (!target) return;
+    if ("showX" in target || target.showX === undefined) target.showX = next.x;
+    if ("showY" in target || target.showY === undefined) target.showY = next.y;
+    if ("showZ" in target || target.showZ === undefined) target.showZ = next.z;
   };
 
   let resolveReady!: () => void;
@@ -111,6 +124,12 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
     get snap(): Readonly<TransformSnap> {
       return { ...snap };
     },
+    get axes(): Readonly<Required<TransformAxes>> {
+      return { ...axes };
+    },
+    get dragging(): boolean {
+      return binding?.dragging ?? false;
+    },
     mount(next: GizmoControls | null | undefined): void {
       if (!next) {
         settle();
@@ -121,6 +140,7 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
         next.setMode?.(mode);
         next.setSpace?.(space);
         applySnap(next, snap);
+        applyAxes(next, axes);
         if ("enabled" in next) next.enabled = enabled;
         const helper = next.getHelper?.() ?? (next as unknown as THREE.Object3D);
         if ((helper as THREE.Object3D | undefined)?.isObject3D) {
@@ -133,6 +153,7 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
           onTransform: options.onCommit,
           ...(options.onDragStart ? { onDragStart: options.onDragStart } : {}),
           ...(options.onDragChange ? { onDragChange: options.onDragChange } : {}),
+          ...(options.onDragEnd ? { onDragEnd: options.onDragEnd } : {}),
         });
       } catch {
         // A broken/incompatible addon must not take the runtime down.
@@ -170,6 +191,14 @@ export function createGizmoRig(options: GizmoRigOptions): GizmoRig {
     setSnap(next: TransformSnap): void {
       snap = { ...snap, ...next };
       applySnap(controls, next);
+    },
+    setAxes(next: TransformAxes): void {
+      axes = {
+        x: next.x ?? axes.x,
+        y: next.y ?? axes.y,
+        z: next.z ?? axes.z,
+      };
+      applyAxes(controls, axes);
     },
     setEnabled(next: boolean): void {
       enabled = next;

@@ -72,6 +72,7 @@ function forEachVertex(
 export function measureFraming(
   roots: readonly THREE.Object3D[],
   center: THREE.Vector3,
+  upAxis: "y" | "z" = "y",
 ): FramingMetrics | undefined {
   let radiusSq = 0;
   let sawVertex = false;
@@ -82,23 +83,24 @@ export function measureFraming(
   if (!sawVertex) return undefined;
 
   const radius = Math.sqrt(radiusSq);
+  const zUp = upAxis === "z";
   return {
     radius,
     horizontalTanAt(distance: number): number {
       let maxTan = 0;
       const safe = Math.max(distance, 1e-4);
       forEachVertex(roots, (vertex) => {
-        const dx = vertex.x - center.x;
-        const dz = vertex.z - center.z;
-        const dy = Math.abs(vertex.y - center.y);
-        const depth = safe - dy;
+        const horizA = vertex.x - center.x;
+        const horizB = zUp ? vertex.y - center.y : vertex.z - center.z;
+        const vert = Math.abs(zUp ? vertex.z - center.z : vertex.y - center.y);
+        const depth = safe - vert;
         // A vertex at or behind the camera plane cannot be framed by widening
         // the FOV; clamping keeps the result finite instead of flipping sign.
         if (depth <= 1e-4) {
-          maxTan = Math.max(maxTan, Math.hypot(dx, dz) / 1e-4);
+          maxTan = Math.max(maxTan, Math.hypot(horizA, horizB) / 1e-4);
           return;
         }
-        maxTan = Math.max(maxTan, Math.hypot(dx, dz) / depth);
+        maxTan = Math.max(maxTan, Math.hypot(horizA, horizB) / depth);
       });
       return maxTan;
     },

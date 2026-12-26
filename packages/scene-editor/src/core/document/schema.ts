@@ -318,6 +318,13 @@ export type ContactShadowDTO = z.infer<typeof ContactShadowSchema>;
 export type AdditionalLightDTO = z.infer<typeof AdditionalLightSchema>;
 export type PrimitiveGeometry = z.infer<typeof PrimitiveGeometrySchema>;
 export type MaterialDTO = z.infer<typeof MaterialSchema>;
-export type SceneObjectType = SceneObjectDTO["type"];
-export type SceneObjectDTO = z.infer<typeof SceneObjectSchema>;
-export type SceneDocument = z.infer<typeof SceneDocumentSchema>;
+type RawSceneObjectDTO = z.infer<typeof SceneObjectSchema>;
+export type SceneObjectType = RawSceneObjectDTO["type"];
+/**
+ * Document object DTO. Shares `Transform`'s readonly tuple types so spreading a
+ * `Transform` into a DTO works without copying, while still accepting mutable tuples.
+ */
+export type SceneObjectDTO = Omit<RawSceneObjectDTO, "position" | "rotation" | "scale"> & Transform;
+export type SceneDocument = Omit<z.infer<typeof SceneDocumentSchema>, "objects"> & {
+  objects: SceneObjectDTO[];
+};

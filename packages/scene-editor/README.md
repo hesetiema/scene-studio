@@ -82,7 +82,7 @@ call `loadDocument()` when the host owns the document.
 
 | Group | Attributes |
 |---|---|
-| Mode | `mode` (`viewer` \| `editor`) — absent means derived: `src` → viewer, `loadDocument()` → editor. The effective value is mirrored to `data-mode`. Editor gizmo space: `transform-space` (`world` \| `local`) |
+| Mode | `mode` (`viewer` \| `editor`) — absent means derived: `src` → viewer, `loadDocument()` → editor. The effective value is mirrored to `data-mode`. Editor options: `transform-space` (`world` \| `local`), `up-axis` (`y` \| `z`, connect-time), `history` (`internal` \| `external`) |
 | Loading | `src`, `src-format`, `loading="lazy"`, `with-credentials`, `reveal` (`auto`/`interaction`/`manual`), `seamless-poster`, `decoder-path`, `decoder-cdn` |
 | Camera | `camera-orbit`, `camera-target`, `field-of-view`, `min/max-field-of-view`, `min/max-camera-orbit`, `camera-damping`, `interpolation-decay` |
 | Rotation | `auto-rotate`, `rotation-per-second`, `auto-rotate-delay` |
@@ -193,6 +193,8 @@ All are `CustomEvent`s on the element; none bubble or compose.
 | `selection-change` | `{ ids }` | Selection changed |
 | `history-change` | `{ canUndo, canRedo, dirty, lastCommand? }` | Command executed / undo / redo |
 | `document-dirty` | `{ dirty }` | Dirty flag crossed false↔true |
+| `transform-commit` / `batch-transform-commit` | `{ id, from, to }` / `{ transforms }` | Gizmo drag committed (pairs with `history="external"`) |
+| `gizmo-drag-start` / `gizmo-drag-end` | `{ ids }` | Gizmo drag started / ended (or detached) |
 | `save-request` | `{ reason, document, revision }` | Host should persist |
 | `view-change` | `{ view, source }` | Settled viewport view (`interaction`/`api`/`load`) |
 | `view-changing` | `{ view }` | In-flight camera sample — opt in with `live-view-events` |
@@ -202,6 +204,7 @@ All are `CustomEvent`s on the element; none bubble or compose.
 | `visibility-change` | `{ visible }` | Element entered/left the viewport |
 | `play` / `pause` / `loop` / `finished` | transport payloads | Clip started, stopped, wrapped, ended |
 | `capability-degraded` | `{ capability, reason }` | Requested effect fell back (`ibl` / `webgpu` / `contact-shadow`); once per capability |
+| `context-lost` / `context-restored` | `{ reason }` / `{}` | Renderer WebGL context lost / restored |
 | `poster-dismissed` | `{}` | `slot="poster"` overlay dismissed |
 | `error` | `{ code, message, cause? }` | Any SDK failure — the reliable failure channel |
 
